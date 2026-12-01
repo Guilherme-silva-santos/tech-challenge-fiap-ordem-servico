@@ -23,6 +23,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      - run: npx prisma generate
       - run: npx eslint "{src,apps,libs,test}/**/*.ts"
 
   build:
@@ -35,11 +36,28 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      - run: npx prisma generate
       - run: npm run build
 
   tests:
     name: Testes
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: service_order
+          POSTGRES_PASSWORD: service_order_ci
+          POSTGRES_DB: service_order_test
+        ports:
+          - 5434:5432
+        options: >-
+          --health-cmd "pg_isready -U service_order -d service_order_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://service_order:service_order_ci@localhost:5434/service_order_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -47,6 +65,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      - run: npx prisma generate
       - run: npm run test:cov
       - run: npm run test:e2e
       - uses: actions/upload-artifact@v4

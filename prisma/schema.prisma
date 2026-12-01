@@ -1,0 +1,108 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum ServiceOrderStatus {
+  RECEIVED          @map("received")
+  IN_DIAGNOSIS      @map("in_diagnosis")
+  AWAITING_APPROVAL @map("awaiting_approval")
+  IN_EXECUTION      @map("in_execution")
+  FINISHED          @map("finished")
+  DELIVERED         @map("delivered")
+  REJECTED          @map("rejected")
+  CANCELLED         @map("cancelled")
+
+  @@map("service_order_status")
+}
+
+enum ServiceOrderItemType {
+  SERVICE @map("service")
+  PART    @map("part")
+  SUPPLY  @map("supply")
+
+  @@map("service_order_item_type")
+}
+
+model ServiceOrder {
+  id               String             @id @default(uuid()) @db.Uuid
+  status           ServiceOrderStatus @default(RECEIVED)
+  version          Int                @default(0)
+  mechanicId       Int                @map("mechanic_id")
+  mechanicName     String             @map("mechanic_name")
+  customerId       String             @map("customer_id")
+  customerName     String             @map("customer_name")
+  customerDocument String             @map("customer_document")
+  vehicleId        String             @map("vehicle_id")
+  vehiclePlate     String             @map("vehicle_plate")
+  vehicleBrand     String             @map("vehicle_brand")
+  vehicleModel     String             @map("vehicle_model")
+  totalAmount      Decimal            @default(0) @map("total_amount") @db.Decimal(12, 2)
+  createdAt        DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt        DateTime?          @map("deleted_at") @db.Timestamptz(3)
+
+  items         ServiceOrderItem[]
+  statusHistory ServiceOrderStatusHistory[]
+
+  @@index([status, createdAt])
+  @@index([customerId])
+  @@map("service_orders")
+}
+
+model ServiceOrderItem {
+  serviceOrderId String               @map("service_order_id") @db.Uuid
+  type           ServiceOrderItemType
+  catalogItemId  Int                  @map("catalog_item_id")
+  name           String
+  quantity       Int
+  unitPrice      Decimal              @map("unit_price") @db.Decimal(10, 2)
+
+  serviceOrder ServiceOrder @relation(fields: [serviceOrderId], references: [id], onDelete: Restrict)
+
+  @@id([serviceOrderId, type, catalogItemId])
+  @@map("service_order_items")
+}
+
+model ServiceOrderStatusHistory {
+  id             BigInt              @id @default(autoincrement())
+  serviceOrderId String              @map("service_order_id") @db.Uuid
+  previousStatus ServiceOrderStatus? @map("previous_status")
+  newStatus      ServiceOrderStatus  @map("new_status")
+  userId         Int?                @map("user_id")
+  reason         String?
+  createdAt      DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  serviceOrder ServiceOrder @relation(fields: [serviceOrderId], references: [id], onDelete: Restrict)
+
+  @@index([serviceOrderId, createdAt])
+  @@map("service_order_status_history")
+}
+
+model OutboxMessage {
+  messageId     String    @id @map("message_id") @db.Uuid
+  sequence      BigInt    @unique @default(autoincrement())
+  destination   String
+  type          String
+  version       Int
+  sagaId        String    @map("saga_id")
+  correlationId String    @map("correlation_id")
+  payload       Json
+  occurredAt    DateTime  @map("occurred_at") @db.Timestamptz(3)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  publishedAt   DateTime? @map("published_at") @db.Timestamptz(3)
+
+  @@index([publishedAt, sequence])
+  @@map("outbox_messages")
+}
+
+model ProcessedMessage {
+  messageId   String   @id @map("message_id") @db.Uuid
+  type        String
+  processedAt DateTime @default(now()) @map("processed_at") @db.Timestamptz(3)
+
+  @@map("processed_messages")
+}

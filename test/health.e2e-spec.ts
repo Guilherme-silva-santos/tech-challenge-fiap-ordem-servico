@@ -8,8 +8,6 @@ describe('health (e2e)', () => {
   let app: INestApplication<App>;
 
   beforeAll(async () => {
-    process.env.MESSAGING_DRIVER = 'memory';
-    process.env.LOG_LEVEL = 'silent';
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
@@ -26,12 +24,15 @@ describe('health (e2e)', () => {
     expect(res.body).toMatchObject({ status: 'ok' });
   });
 
-  it('GET /health/ready informa o driver de mensageria', async () => {
+  it('GET /health/ready consulta o Postgres e informa a mensageria', async () => {
     const res = await request(app.getHttpServer())
       .get('/health/ready')
       .expect(200);
     expect(res.body).toMatchObject({
-      info: { messaging: { status: 'up', driver: 'memory' } },
+      info: {
+        database: { status: 'up' },
+        messaging: { status: 'up', driver: 'memory' },
+      },
     });
   });
 

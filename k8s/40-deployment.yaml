@@ -45,6 +45,12 @@ spec:
           envFrom:
             - configMapRef:
                 name: service-order-service-config
+          env:
+            - name: SERVICE_ORDER_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: service-order-service-secrets
+                  key: SERVICE_ORDER_DATABASE_URL
           startupProbe:
             httpGet:
               path: /health/live
