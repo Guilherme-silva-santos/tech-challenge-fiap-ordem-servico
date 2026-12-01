@@ -1,4 +1,3 @@
-# Só a API, com mensageria em memória. Para SQS de verdade, use as filas da AWS.
 services:
   api:
     build: .

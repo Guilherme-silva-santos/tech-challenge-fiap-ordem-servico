@@ -2,7 +2,6 @@ import { Injectable } from '@nestjs/common';
 import { HealthIndicatorService } from '@nestjs/terminus';
 import { MessagingConfig } from '../messaging/messaging.config';
 
-// Indicador simples: informa o driver de mensageria ativo. Não faz I/O.
 @Injectable()
 export class MessagingHealthIndicator {
   constructor(

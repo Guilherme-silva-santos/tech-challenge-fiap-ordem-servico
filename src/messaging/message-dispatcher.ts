@@ -4,9 +4,6 @@ import type { MessageHandler } from './message-handler';
 import type { MessageEnvelope } from './message-envelope';
 import { runInSagaContext } from '../saga-context/saga-context';
 
-// Ponto único de entrada das mensagens recebidas (qualquer adapter chama
-// `dispatch`). Erro do handler propaga: o adapter decide o que fazer (o SQS
-// não apaga a mensagem e o redrive manda pra DLQ).
 @Injectable()
 export class MessageDispatcher {
   private readonly logger = new Logger(MessageDispatcher.name);

@@ -14,8 +14,6 @@ async function bootstrap() {
       contentSecurityPolicy: {
         useDefaults: true,
         directives: {
-          // O default do helmet inclui upgrade-insecure-requests, que quebra
-          // o Swagger atrás de um load balancer http-only.
           upgradeInsecureRequests: null,
         },
       },
@@ -26,7 +24,7 @@ async function bootstrap() {
   const document = SwaggerModule.createDocument(
     app,
     new DocumentBuilder()
-      .setTitle('service-template')
+      .setTitle('service-order-service')
       .setVersion('0.0.1')
       .build(),
   );

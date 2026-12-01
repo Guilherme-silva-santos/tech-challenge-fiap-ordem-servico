@@ -10,9 +10,6 @@ import { OutboxStore } from './outbox.store';
 
 const BATCH_SIZE = 50;
 
-// Worker que drena o outbox: publica os pendentes e marca como publicados.
-// Entrega at-least-once — se cair entre publicar e marcar, republica; o
-// consumidor deduplica pelo messageId.
 @Injectable()
 export class OutboxRelay implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(OutboxRelay.name);
@@ -39,7 +36,6 @@ export class OutboxRelay implements OnModuleInit, OnModuleDestroy {
     await this.running;
   }
 
-  // Público para testes: drena o outbox agora.
   async flush(): Promise<void> {
     if (this.running) await this.running;
     this.running = this.drain().finally(() => {
@@ -59,7 +55,6 @@ export class OutboxRelay implements OnModuleInit, OnModuleDestroy {
         batch = await this.outbox.pullPending(BATCH_SIZE);
       }
     } catch (error) {
-      // Mantém a ordem: para no primeiro erro e tenta de novo no próximo tick.
       this.logger.error(`Falha ao publicar o outbox: ${errorMessage(error)}`);
     }
   }

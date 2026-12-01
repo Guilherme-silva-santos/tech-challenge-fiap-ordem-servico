@@ -6,10 +6,6 @@ export type OutboxRecord = {
   envelope: MessageEnvelope;
 };
 
-// Porta do transactional outbox: handlers gravam aqui (na mesma transação do
-// banco) em vez de publicar direto; o OutboxRelay publica depois. O serviço
-// implementa com o banco dele. `pullPending` deve devolver na ordem de
-// inserção.
 export abstract class OutboxStore {
   abstract add(destination: string, envelope: MessageEnvelope): Promise<void>;
   abstract pullPending(limit: number): Promise<OutboxRecord[]>;

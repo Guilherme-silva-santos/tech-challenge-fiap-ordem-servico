@@ -3,8 +3,6 @@ import { LoggerModule as PinoLoggerModule } from 'nestjs-pino';
 import { trace } from '@opentelemetry/api';
 import { currentSagaContext } from '../../saga-context/saga-context';
 
-// Acrescenta em todo log o trace do OTel e, quando estiver dentro de uma
-// saga (consumo de mensagem), o sagaId/correlationId do SagaContext.
 export function logMixin(): Record<string, unknown> {
   const fields: Record<string, unknown> = {};
   const span = trace.getActiveSpan();
@@ -33,7 +31,7 @@ export function logMixin(): Record<string, unknown> {
           },
         }),
         base: {
-          service: process.env.OTEL_SERVICE_NAME ?? 'service-template',
+          service: process.env.OTEL_SERVICE_NAME ?? 'service-order-service',
           env: process.env.APP_ENV ?? 'development',
           ...(process.env.OTEL_SERVICE_VERSION && {
             version: process.env.OTEL_SERVICE_VERSION,

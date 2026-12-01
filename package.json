@@ -1,7 +1,7 @@
 {
-  "name": "service-template",
+  "name": "service-order-service",
   "version": "0.0.1",
-  "description": "Template de microsserviço do Tech Challenge FIAP (Fase 4)",
+  "description": "Microsserviço de Ordem de Serviço do Tech Challenge FIAP (Fase 4)",
   "author": "",
   "private": true,
   "license": "UNLICENSED",
@@ -22,7 +22,6 @@
     "test:e2e": "jest --config ./test/jest-e2e.json"
   },
   "dependencies": {
-    "@aws-sdk/client-sqs": "^3.700.0",
     "@nestjs/common": "^11.0.1",
     "@nestjs/core": "^11.0.1",
     "@nestjs/platform-express": "^11.0.1",
@@ -67,13 +66,19 @@
     "typescript-eslint": "^8.20.0"
   },
   "jest": {
-    "moduleFileExtensions": ["js", "json", "ts"],
+    "moduleFileExtensions": [
+      "js",
+      "json",
+      "ts"
+    ],
     "rootDir": "src",
     "testRegex": ".*\\.spec\\.ts$",
     "transform": {
       "^.+\\.(t|j)s$": "ts-jest"
     },
-    "collectCoverageFrom": ["**/*.(t|j)s"],
+    "collectCoverageFrom": [
+      "**/*.(t|j)s"
+    ],
     "coveragePathIgnorePatterns": [
       "/node_modules/",
       ".*\\.module\\.ts$",
