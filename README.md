@@ -4,7 +4,7 @@ Microsserviço de Ordem de Serviço (OS) do Tech Challenge FIAP, Fase 4. NestJS 
 
 ## Estado atual
 
-Em construção. Esta versão contém a base do serviço: health check, logs, traces, banco e a estrutura de mensageria com driver em memória. O banco PostgreSQL está modelado, com migrations e health check. O domínio de OS, os repositórios e o RabbitMQ ainda não foram implementados.
+Em construção. Esta versão contém a base do serviço: health check, logs, traces, banco e a estrutura de mensageria com driver em memória. O banco PostgreSQL está modelado, com migrations e health check. As regras de negócio e os casos de uso da OS também estão prontos, mas ainda não são acessíveis: faltam os repositórios, as rotas HTTP e o RabbitMQ.
 
 Decisões do projeto: PostgreSQL próprio, RabbitMQ e saga **coreografada**. A justificativa e os contratos de eventos serão documentados aqui junto com a implementação.
 
@@ -20,6 +20,33 @@ Decisões do projeto: PostgreSQL próprio, RabbitMQ e saga **coreografada**. A j
 Envelope: `{ messageId, type, version, sagaId, correlationId, occurredAt, payload }`.
 
 O driver em memória não é durável: serve para desenvolvimento e testes.
+
+## Domínio
+
+`src/service-order` segue Clean Architecture: `domain` (regras) e `application` (casos de uso e portas) não dependem de NestJS nem de Prisma.
+
+```mermaid
+stateDiagram-v2
+  [*] --> recebida
+  recebida --> em_diagnostico
+  em_diagnostico --> aguardando_aprovacao
+  aguardando_aprovacao --> em_execucao
+  aguardando_aprovacao --> rejeitada
+  em_execucao --> finalizada
+  finalizada --> entregue
+  recebida --> cancelada
+  em_diagnostico --> cancelada
+  aguardando_aprovacao --> cancelada
+  em_execucao --> cancelada
+```
+
+- Itens só podem ser alterados em `recebida` e `em_diagnostico`.
+- Uma OS sem itens não vai para `aguardando_aprovacao`.
+- Cancelar ou remover uma OS em `em_execucao` exige administrador. A saga pode cancelar sem usuário.
+- Remover uma OS em andamento também a cancela. Uma OS já encerrada é removida sem mudar de status.
+- Nome e preço dos itens são copiados do catálogo no momento da inclusão.
+- O estoque é conferido pela quantidade total pedida na OS, sem reserva nem baixa.
+- Alterações concorrentes na mesma OS são recusadas pela `version`.
 
 ## Banco de dados
 
