@@ -1,8 +1,44 @@
+name: service-order-service
+
 services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: service_order
+      POSTGRES_PASSWORD: service_order_dev
+      POSTGRES_DB: service_order
+    ports:
+      - "127.0.0.1:${SERVICE_ORDER_DB_PORT:-5434}:5432"
+    volumes:
+      - service-order-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U service_order -d service_order"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    image: service-order-service:local
+    build: .
+    command: ["node_modules/.bin/prisma", "migrate", "deploy"]
+    environment:
+      SERVICE_ORDER_DATABASE_URL: postgresql://service_order:service_order_dev@db:5432/service_order
+    depends_on:
+      db:
+        condition: service_healthy
+
   api:
+    image: service-order-service:local
     build: .
     ports:
-      - "3000:3000"
+      - "127.0.0.1:${SERVICE_ORDER_API_PORT:-3000}:3000"
     environment:
+      SERVICE_ORDER_DATABASE_URL: postgresql://service_order:service_order_dev@db:5432/service_order
       MESSAGING_DRIVER: memory
       OTEL_SDK_DISABLED: "true"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  service-order-data:
