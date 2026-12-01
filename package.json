@@ -6,7 +6,7 @@
   "private": true,
   "license": "UNLICENSED",
   "engines": {
-    "node": ">=20"
+    "node": "^22 || ^24 || ^26"
   },
   "scripts": {
     "build": "nest build",
@@ -42,6 +42,7 @@
     "dotenv": "^17.4.2",
     "helmet": "^8.2.0",
     "nestjs-pino": "^5.3.1",
+    "opossum": "^10.0.0",
     "pino-http": "^11.0.0",
     "prisma": "^7.10.1",
     "reflect-metadata": "^0.2.2",
@@ -56,6 +57,7 @@
     "@types/express": "^5.0.0",
     "@types/jest": "^30.0.0",
     "@types/node": "^24.0.0",
+    "@types/opossum": "^8.1.9",
     "@types/supertest": "^7.0.0",
     "eslint": "^9.18.0",
     "eslint-config-prettier": "^10.0.1",

@@ -4,7 +4,7 @@ Microsserviço de Ordem de Serviço (OS) do Tech Challenge FIAP, Fase 4. NestJS 
 
 ## Estado atual
 
-Em construção. Esta versão contém a base do serviço: health check, logs, traces, banco e a estrutura de mensageria com driver em memória. O banco PostgreSQL está modelado, com migrations e health check. As regras de negócio e os casos de uso da OS também estão prontos, mas ainda não são acessíveis: faltam os repositórios, as rotas HTTP e o RabbitMQ.
+Em construção. Esta versão contém a base do serviço: health check, logs, traces, banco e a estrutura de mensageria com driver em memória. O banco PostgreSQL está modelado, com migrations e health check. As regras de negócio e os casos de uso da OS também estão prontos, mas ainda não são acessíveis: faltam as rotas HTTP e o RabbitMQ. A gravação no banco e a consulta ao monolito já funcionam.
 
 Decisões do projeto: PostgreSQL próprio, RabbitMQ e saga **coreografada**. A justificativa e os contratos de eventos serão documentados aqui junto com a implementação.
 
@@ -60,9 +60,39 @@ PostgreSQL exclusivo deste serviço, acessado com Prisma 7.
 | `outbox_messages` | mensagens a publicar |
 | `processed_messages` | mensagens já consumidas |
 
-IDs de cliente, veículo, mecânico e catálogo são referências externas ao monolito, sem chave estrangeira: nenhum serviço acessa o banco de outro. `service_orders.version` é reservada para controle de concorrência. As tabelas de mensagens serão usadas a partir da integração com o RabbitMQ.
+IDs de cliente, veículo, mecânico e catálogo são referências externas ao monolito, sem chave estrangeira: nenhum serviço acessa o banco de outro. `service_orders.version` controla a concorrência: cada gravação é uma transação única (OS, itens e histórico) que só vale para a versão lida. As tabelas de mensagens serão usadas a partir da integração com o RabbitMQ.
 
 As restrições `CHECK` ficam na migration, porque o schema do Prisma não as representa.
+
+## Consulta ao monolito
+
+Cadastro e catálogo continuam no monolito e são consultados por HTTP, com o JWT de quem fez a requisição. Nome, documento, placa e preço são copiados para a OS, então consultar, cancelar ou avançar uma OS existente não depende do monolito.
+
+| Porta | Rotas do monolito |
+| --- | --- |
+| `RegistryGateway` | `/usuarios/:id`, `/clientes/:id`, `/veiculos/:id` |
+| `CatalogGateway` | `/servico/:id`, `/pecas/:id`, `/insumos/:id` |
+
+Cada recurso tem seu próprio circuit breaker ([opossum](https://github.com/nodeshift/opossum)):
+
+```mermaid
+stateDiagram-v2
+  [*] --> fechado
+  fechado --> aberto: falhas acima do limite
+  aberto --> em_teste: após o tempo de espera
+  em_teste --> fechado: chamada funcionou
+  em_teste --> aberto: chamada falhou
+```
+
+| Resposta do monolito | Resultado | Conta como falha |
+| --- | --- | --- |
+| 200 válido | dados | não |
+| 404 de registro | não encontrado | não |
+| 401 / 403 | não autenticado / sem permissão | não |
+| outros 4xx, inclusive 404 de rota inexistente | indisponível | não |
+| 408, 425, 429, 5xx, timeout, conexão, redirecionamento ou resposta malformada | indisponível | sim |
+
+Com o circuito aberto, a chamada falha na hora, sem tocar no monolito. A indisponibilidade do monolito não derruba o `/health/ready`.
 
 ## Variáveis de ambiente
 
@@ -70,6 +100,11 @@ As restrições `CHECK` ficam na migration, porque o schema do Prisma não as re
 | --- | --- | --- |
 | `PORT` | `3000` | porta HTTP |
 | `SERVICE_ORDER_DATABASE_URL` | obrigatória | conexão com o PostgreSQL do serviço |
+| `WORKSHOP_API_BASE_URL` | obrigatória | URL do monolito |
+| `WORKSHOP_API_TIMEOUT_MS` | `3000` | tempo limite por chamada ao monolito |
+| `WORKSHOP_API_BREAKER_ERROR_PERCENTAGE` | `50` | o circuito abre acima deste percentual de falhas |
+| `WORKSHOP_API_BREAKER_MINIMUM_CALLS` | `3` | mínimo de chamadas na janela para abrir o circuito |
+| `WORKSHOP_API_BREAKER_RESET_MS` | `10000` | espera antes de testar o monolito de novo |
 | `LOG_LEVEL` | `info` | nível de log |
 | `APP_ENV` | `development` | ambiente informado nos logs |
 | `OTEL_SERVICE_NAME` | `service-order-service` | nome nos logs e traces |

@@ -1,5 +1,10 @@
 export type DomainExceptionKind =
-  'NOT_FOUND' | 'INVALID_INPUT' | 'CONFLICT' | 'FORBIDDEN';
+  | 'NOT_FOUND'
+  | 'INVALID_INPUT'
+  | 'CONFLICT'
+  | 'FORBIDDEN'
+  | 'UNAUTHORIZED'
+  | 'UNAVAILABLE';
 
 export abstract class DomainException extends Error {
   abstract readonly kind: DomainExceptionKind;
