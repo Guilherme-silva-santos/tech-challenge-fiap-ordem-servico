@@ -34,6 +34,7 @@ services:
       - "127.0.0.1:${SERVICE_ORDER_API_PORT:-3000}:3000"
     environment:
       SERVICE_ORDER_DATABASE_URL: postgresql://service_order:service_order_dev@db:5432/service_order
+      WORKSHOP_API_BASE_URL: ${WORKSHOP_API_BASE_URL:-http://workshop-api.invalid}
       MESSAGING_DRIVER: memory
       OTEL_SDK_DISABLED: "true"
     depends_on:
