@@ -10,9 +10,6 @@ export type PublishedMessage = {
   envelope: MessageEnvelope;
 };
 
-// Driver `memory`: sem fila externa. Guarda tudo em `published` (para
-// asserções em testes) e, se o destino é a fila de entrada deste serviço,
-// entrega ao dispatcher na hora.
 @Injectable()
 export class InMemoryMessageBus extends MessagePublisher {
   private readonly logger = new Logger(InMemoryMessageBus.name);
@@ -31,7 +28,6 @@ export class InMemoryMessageBus extends MessagePublisher {
     try {
       await this.dispatcher.dispatch(envelope);
     } catch (error) {
-      // Fila real não devolve o erro do consumidor ao produtor; simula isso.
       this.logger.error(
         `Handler falhou para ${envelope.type}: ${errorMessage(error)}`,
       );

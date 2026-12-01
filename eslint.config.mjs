@@ -1,4 +1,3 @@
-// @ts-check
 import eslint from '@eslint/js';
 import eslintPluginPrettierRecommended from 'eslint-plugin-prettier/recommended';
 import globals from 'globals';
@@ -39,10 +38,6 @@ export default tseslint.config(
     },
   },
   {
-    // Nos specs, asserções como `expect(repo.listar).toHaveBeenCalled()`
-    // referenciam o mock, nunca o invocam desligado do objeto — o
-    // unbound-method é falso positivo aqui. É a recomendação do próprio
-    // typescript-eslint para arquivos de teste.
     files: ['src/**/*.spec.ts'],
     rules: {
       '@typescript-eslint/unbound-method': 'off',

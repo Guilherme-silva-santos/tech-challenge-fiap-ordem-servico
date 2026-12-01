@@ -31,7 +31,7 @@ describe('OutboxRelay', () => {
   it('mantém o pendente quando a publicação falha e tenta de novo', async () => {
     const a = createEnvelope('a', {}, opts);
     await store.add('q1', a);
-    publish.mockRejectedValueOnce(new Error('sqs fora'));
+    publish.mockRejectedValueOnce(new Error('broker fora'));
     await relay.flush();
     expect(await store.pullPending(10)).toHaveLength(1);
     await relay.flush();

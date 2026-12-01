@@ -7,8 +7,6 @@ export type SagaContext = {
 
 const storage = new AsyncLocalStorage<SagaContext>();
 
-// Roda `fn` com o contexto da saga disponível para tudo que ela chamar
-// (handlers, logger). O dispatcher abre um contexto por mensagem consumida.
 export function runInSagaContext<T>(context: SagaContext, fn: () => T): T {
   return storage.run(context, fn);
 }
