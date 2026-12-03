@@ -4,6 +4,7 @@ import {
   type OnApplicationBootstrap,
   type OnModuleDestroy,
 } from '@nestjs/common';
+import { AppMetrics } from '../../observability/app-metrics';
 import { errorMessage } from '../error-message';
 import { MessagePublisher } from '../message-publisher';
 import { MessagingConfig } from '../messaging.config';
@@ -22,7 +23,10 @@ export class OutboxRelay implements OnApplicationBootstrap, OnModuleDestroy {
     private readonly outbox: OutboxStore,
     private readonly publisher: MessagePublisher,
     private readonly config: MessagingConfig,
-  ) {}
+    metrics: AppMetrics,
+  ) {
+    metrics.observeOutboxPending(() => this.outbox.countPending());
+  }
 
   onApplicationBootstrap(): void {
     this.timer = setInterval(() => {
@@ -49,7 +53,11 @@ export class OutboxRelay implements OnApplicationBootstrap, OnModuleDestroy {
       let published: number;
       do {
         published = await this.outbox.publishPending(BATCH_SIZE, (record) =>
-          this.publisher.publish(record.destination, record.envelope),
+          this.publisher.publish(
+            record.destination,
+            record.envelope,
+            record.traceContext,
+          ),
         );
       } while (published === BATCH_SIZE);
       if (this.failing) this.logger.log('Publicação do outbox normalizada');

@@ -1,4 +1,10 @@
 import { Logger } from '@nestjs/common';
+import { trace } from '@opentelemetry/api';
+import {
+  registerTestTracing,
+  traceIdOf,
+} from '../../../test/support/telemetry';
+import { AppMetrics } from '../../observability/app-metrics';
 import { createEnvelope } from '../message-envelope';
 import { MessagingConfig } from '../messaging.config';
 import { OutboxRelay } from './outbox-relay';
@@ -16,7 +22,12 @@ describe('OutboxRelay', () => {
   beforeEach(() => {
     store = new InMemoryOutboxStore();
     publish = jest.fn().mockResolvedValue(undefined);
-    relay = new OutboxRelay(store, { publish }, new MessagingConfig({}));
+    relay = new OutboxRelay(
+      store,
+      { publish },
+      new MessagingConfig({}),
+      AppMetrics.disabled(),
+    );
     errors = jest.spyOn(Logger.prototype, 'error').mockImplementation();
     logs = jest.spyOn(Logger.prototype, 'log').mockImplementation();
   });
@@ -30,10 +41,25 @@ describe('OutboxRelay', () => {
     await store.add('q2', b);
     await relay.flush();
     expect(publish.mock.calls).toEqual([
-      ['q1', a],
-      ['q2', b],
+      ['q1', a, undefined],
+      ['q2', b, undefined],
     ]);
     expect(store.size).toBe(0);
+  });
+
+  it('repassa o contexto de trace guardado com a mensagem', async () => {
+    registerTestTracing();
+    let traceId = '';
+    await trace.getTracer('test').startActiveSpan('request', async (span) => {
+      traceId = span.spanContext().traceId;
+      await store.add('q1', createEnvelope('a', {}, opts));
+      span.end();
+    });
+    await relay.flush();
+    const carrier = (publish.mock.calls[0] as unknown[])[2] as {
+      traceparent?: string;
+    };
+    expect(traceIdOf(carrier.traceparent)).toBe(traceId);
   });
 
   it('publica mais de um lote', async () => {

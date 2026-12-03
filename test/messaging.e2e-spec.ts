@@ -16,6 +16,10 @@ import { MessagingConfig } from '../src/messaging/messaging.config';
 import { MessagingModule } from '../src/messaging/messaging.module';
 import { OutboxStore } from '../src/messaging/outbox/outbox.store';
 import { getTestBrokerUrl } from './support/test-broker';
+import { registerTestTracing, traceIdOf } from './support/telemetry';
+import { trace } from '@opentelemetry/api';
+
+const spans = registerTestTracing();
 
 type Behavior = (attempt: number) => Promise<void>;
 
@@ -207,6 +211,42 @@ describe('mensageria com RabbitMQ e Postgres (e2e)', () => {
         (await prisma.outboxMessage.count({ where: { publishedAt: null } })) ===
         0,
     );
+  });
+
+  it('o trace da requisição atravessa o outbox, a fila e o consumidor', async () => {
+    const app = await start();
+    await connected(app);
+    spans.reset();
+    const outbox = app.get(OutboxStore);
+    let traceId = '';
+    await trace
+      .getTracer('e2e')
+      .startActiveSpan('POST /ordens-servico', async (span) => {
+        traceId = span.spanContext().traceId;
+        await outbox.add(
+          exchange,
+          createEnvelope(
+            'published.traced',
+            {},
+            { sagaId: 's', correlationId: 'c' },
+          ),
+        );
+        await outbox.add(exchange, work());
+        span.end();
+      });
+    const stored = await prisma.outboxMessage.findFirstOrThrow({
+      where: { type: 'published.traced' },
+    });
+    expect(
+      traceIdOf((stored.traceContext as { traceparent?: string }).traceparent),
+    ).toBe(traceId);
+    const published = await take(tap);
+    expect(traceIdOf(published.properties.headers?.traceparent)).toBe(traceId);
+    await eventually(() => (handled.length === 1 ? true : undefined));
+    const consumer = await eventually(() =>
+      spans.getFinishedSpans().find((s) => s.name === 'process work.requested'),
+    );
+    expect(consumer.spanContext().traceId).toBe(traceId);
   });
 
   it('com duas réplicas publica cada mensagem uma vez e na ordem', async () => {

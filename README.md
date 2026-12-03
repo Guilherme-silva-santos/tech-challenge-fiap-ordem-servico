@@ -99,8 +99,9 @@ A OS vai para `aguardando_aprovacao` ao receber `diagnosis.completed`, e não no
 ### Garantias
 
 - Mudança de status, estado da saga e eventos de saída são gravados na mesma transação (outbox). Não existe OS alterada sem o evento correspondente, nem o contrário.
-- Mensagem repetida é ignorada (inbox por `messageId`). Evento fora de ordem ou para saga já encerrada é ignorado com log de aviso, sem ir para a DLQ.
+- Mensagem repetida é ignorada (inbox por `messageId`).
 - Payload fora do contrato vai direto para a DLQ, sem novas tentativas.
+- Evento que chega **antes** do passo dele (por exemplo, `payment.confirmed` processado antes de `quote.sent`, já que o consumo é paralelo) volta para o retry e é aplicado quando a saga chegar lá. Se nunca chegar, vai para a DLQ com o motivo. Evento **atrasado** (a saga já passou daquele passo) é ignorado.
 - Cancelamento via API e evento simultâneos não geram compensação dupla: a OS e a saga são travadas sempre na mesma ordem, o que também evita deadlock.
 - O job de prazos roda em todas as réplicas, e cada saga vencida é processada uma vez.
 
@@ -123,6 +124,38 @@ Cada evento tem um JSON Schema versionado em [`contracts/events`](contracts/even
 - **Billing:** a API de clientes do monolito não devolve e-mail, então o Billing precisa buscar o contato do cliente pelo `customer.id` de `service-order.quote-requested`. A rota de aprovação por e-mail do front (`/aprovacao/...`) passa a ser dele.
 - **Estoque:** ninguém consome `stock.reservation-requested` e `stock.release-requested` ainda. Enquanto isso o estoque do monolito não é baixado pelas OS deste serviço.
 - **Todos:** a entrega é *at-least-once*, então quem consome precisa ignorar `messageId` repetido.
+
+## Observabilidade
+
+Traces, logs e métricas saem da aplicação via OpenTelemetry. Coletor e dashboards ficam com a infraestrutura.
+
+**Traces**
+- Auto-instrumentação de HTTP, Express, Nest e Postgres, como no monolito.
+- O trace atravessa a fila: o contexto da requisição é gravado no outbox (`trace_context`), a publicação gera um span `publish <evento>` (PRODUCER) com `traceparent` nos headers e o consumo gera `process <evento>` (CONSUMER) no mesmo trace. Retry e DLQ continuam o trace.
+- A query string é removida de todos os spans (a consulta pública recebe o CPF/CNPJ na URL).
+
+**Logs** (pino, JSON em produção)
+- Todo log tem `trace.id` e `span.id`. Logs gerados ao tratar uma mensagem também têm `sagaId` (id da OS) e `correlationId`.
+- O header `authorization` e a query string não aparecem.
+
+**Métricas**
+
+| Métrica | Tipo | Atributos |
+| --- | --- | --- |
+| `workshop.requests` | contador | `resource`, `outcome` (`success`, `not_found`, `rejected`, `failure`, `short_circuited`) |
+| `workshop.circuit_breaker.state` | gauge | `resource`; 0 fechado, 1 em teste, 2 aberto |
+| `messaging.messages.published` | contador | `type` |
+| `messaging.messages.consumed` | contador | `type`, `outcome` (`processed`, `duplicate`, `unhandled`, `retried`, `dead_lettered`) |
+| `messaging.outbox.pending` | gauge | mensagens ainda não publicadas |
+| `saga.events` | contador | `type`, `result` (`applied`, `ignored`, `deferred`) |
+| `saga.compensations` | contador | `trigger` (evento, `timeout` ou `manual`) |
+
+Sugestões de alerta para a infra: breaker em `2` por mais de 1 minuto, `messaging.outbox.pending` crescendo, qualquer `dead_lettered` e aumento de `saga.compensations` com `trigger=timeout`.
+
+**Envs**
+- Mesmo padrão do monolito: `OTEL_EXPORTER_OTLP_ENDPOINT` envia traces e métricas por OTLP.
+- Para ver tudo no stdout: `OTEL_TRACES_EXPORTER=console` e `OTEL_METRICS_EXPORTER=console`.
+- O intervalo das métricas é `OTEL_METRIC_EXPORT_INTERVAL` (padrão 30000 ms).
 
 ## Domínio
 
@@ -238,6 +271,8 @@ Com o circuito aberto, a chamada falha na hora, sem tocar no monolito. A indispo
 | `OTEL_SERVICE_NAME` | `service-order-service` | nome nos logs e traces |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | - | destino OTLP dos traces |
 | `OTEL_TRACES_EXPORTER` | - | `console` imprime os spans no stdout |
+| `OTEL_METRICS_EXPORTER` | - | `console` imprime as métricas no stdout |
+| `OTEL_METRIC_EXPORT_INTERVAL` | `30000` | intervalo de envio das métricas |
 | `OTEL_SDK_DISABLED` | - | `true` desliga os traces |
 | `SAGA_ENABLED` | `false` | liga a saga coreografada |
 | `SAGA_QUOTE_TIMEOUT_MS` | `3600000` | prazo do Billing para enviar o orçamento |
@@ -279,7 +314,10 @@ npm run lint
 npm run build
 npm run test:cov
 npm run test:e2e
+npm run test:bdd
 ```
+
+O BDD (Cucumber, em português) fica em [`test/bdd/features`](test/bdd/features). Ele roda o fluxo completo pela API real, com Postgres e RabbitMQ, simulando o Billing e a Execução por eventos: caminho feliz até a entrega, bloqueio de mudança manual, quatro compensações, prazo esgotado e pagamento depois do cancelamento. O relatório sai em `reports/bdd/relatorio.html` e, no CI, fica no artefato `bdd-report`.
 
 Cobertura mínima global: 80%.
 

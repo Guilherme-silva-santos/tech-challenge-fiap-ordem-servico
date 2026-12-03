@@ -25,6 +25,7 @@
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
     "test:e2e": "jest --config ./test/jest-e2e.json",
+    "test:bdd": "TS_NODE_TRANSPILE_ONLY=true cucumber-js",
     "contracts:export": "ts-node scripts/export-contracts.ts"
   },
   "dependencies": {
@@ -36,6 +37,7 @@
     "@nestjs/terminus": "^11.1.1",
     "@opentelemetry/api": "^1.9.0",
     "@opentelemetry/auto-instrumentations-node": "^0.79.0",
+    "@opentelemetry/exporter-metrics-otlp-http": "^0.221.0",
     "@opentelemetry/exporter-trace-otlp-http": "^0.221.0",
     "@opentelemetry/sdk-node": "^0.221.0",
     "@prisma/adapter-pg": "^7.10.1",
@@ -55,6 +57,7 @@
     "rxjs": "^7.8.1"
   },
   "devDependencies": {
+    "@cucumber/cucumber": "^13.3.0",
     "@eslint/eslintrc": "^3.2.0",
     "@eslint/js": "^9.18.0",
     "@nestjs/cli": "^11.0.0",

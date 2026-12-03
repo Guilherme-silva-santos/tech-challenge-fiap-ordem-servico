@@ -5,6 +5,7 @@ import {
   type Provider,
   type Type,
 } from '@nestjs/common';
+import { ObservabilityModule } from '../observability/observability.module';
 import { InMemoryMessageBus } from './adapters/in-memory/in-memory-message-bus';
 import { PrismaOutboxStore } from './adapters/prisma/prisma-outbox.store';
 import { PrismaProcessedMessageStore } from './adapters/prisma/prisma-processed-message.store';
@@ -56,6 +57,7 @@ export class MessagingModule {
 
     return {
       module: MessagingModule,
+      imports: [ObservabilityModule],
       providers,
       exports: [
         MessagingConfig,

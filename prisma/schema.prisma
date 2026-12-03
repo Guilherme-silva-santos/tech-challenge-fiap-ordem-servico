@@ -122,6 +122,7 @@ model OutboxMessage {
   occurredAt    DateTime  @map("occurred_at") @db.Timestamptz(3)
   createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   publishedAt   DateTime? @map("published_at") @db.Timestamptz(3)
+  traceContext  Json?     @map("trace_context")
 
   @@index([publishedAt, sequence])
   @@map("outbox_messages")

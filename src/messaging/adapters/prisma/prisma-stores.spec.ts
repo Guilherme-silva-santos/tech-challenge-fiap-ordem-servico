@@ -16,7 +16,13 @@ const row = (n: number) => ({
   occurredAt: new Date('2026-01-01T00:00:00Z'),
 });
 
-function fakePrisma(locked = true, rows = [row(1), row(2)]) {
+function fakePrisma(
+  locked = true,
+  rows: (ReturnType<typeof row> & { traceContext?: unknown })[] = [
+    row(1),
+    row(2),
+  ],
+) {
   const client = {
     $queryRaw: jest.fn().mockResolvedValue([{ locked }]),
     outboxMessage: {
@@ -61,8 +67,17 @@ describe('stores do Postgres', () => {
         correlationId: 'c',
         payload: { x: 1 },
         occurredAt: new Date(envelope.occurredAt),
+        traceContext: undefined,
       },
     });
+  });
+
+  it('conta as mensagens pendentes', async () => {
+    const { client, context } = fakePrisma();
+    Object.assign(client.outboxMessage, {
+      count: jest.fn().mockResolvedValue(4),
+    });
+    expect(await new PrismaOutboxStore(context).countPending()).toBe(4);
   });
 
   it('publica em ordem e marca cada mensagem depois de publicar', async () => {
@@ -88,6 +103,17 @@ describe('stores do Postgres', () => {
       orderBy: { sequence: 'asc' },
       take: 10,
     });
+  });
+
+  it('entrega o contexto de trace guardado na linha', async () => {
+    const traceContext = { traceparent: '00-abc-def-01' };
+    const { context } = fakePrisma(true, [{ ...row(1), traceContext }, row(2)]);
+    const received: unknown[] = [];
+    await new PrismaOutboxStore(context).publishPending(10, (record) => {
+      received.push(record.traceContext);
+      return Promise.resolve();
+    });
+    expect(received).toEqual([traceContext, undefined]);
   });
 
   it('não publica quando outra réplica tem o lock', async () => {

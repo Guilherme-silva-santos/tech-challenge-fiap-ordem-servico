@@ -1,236 +1,34 @@
-import { randomUUID } from 'node:crypto';
-import type { INestApplication } from '@nestjs/common';
-import { APP_FILTER } from '@nestjs/core';
-import { JwtService } from '@nestjs/jwt';
-import { Test } from '@nestjs/testing';
-import { type ChannelModel, type ConfirmChannel, connect } from 'amqplib';
-import request from 'supertest';
-import type { App } from 'supertest/types';
-import { setupApp } from '../src/app.setup';
-import { AuthModule } from '../src/auth/auth.module';
-import { DatabaseModule } from '../src/database/database.module';
-import { PrismaService } from '../src/database/prisma.service';
-import { RabbitMqBroker } from '../src/messaging/adapters/rabbitmq/rabbitmq-broker';
 import {
-  createEnvelope,
-  type MessageEnvelope,
-} from '../src/messaging/message-envelope';
-import { MessagingConfig } from '../src/messaging/messaging.config';
-import { MessagingModule } from '../src/messaging/messaging.module';
-import { DomainExceptionFilter } from '../src/shared/http/domain-exception.filter';
-import { SagaConfig } from '../src/service-order/infrastructure/saga/saga.config';
-import { WorkshopConfig } from '../src/service-order/infrastructure/workshop/workshop.config';
-import { ServiceOrderModule } from '../src/service-order/service-order.module';
-import { FakeWorkshopApi, respond } from './support/fake-workshop-api';
-import { getTestBrokerUrl } from './support/test-broker';
-
-const clienteId = 'd290f1ee-6c54-4b01-90e6-d701748f0851';
-const veiculoId = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
-
-const wait = (ms: number) =>
-  new Promise<void>((resolve) => setTimeout(resolve, ms));
-
-async function eventually<T>(
-  check: () => Promise<T | undefined> | T | undefined,
-  timeoutMs = 8000,
-): Promise<T> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const value = await check();
-    if (value !== undefined) return value;
-    if (Date.now() > deadline) throw new Error('condição não atingida');
-    await wait(50);
-  }
-}
+  CUSTOMER_ID as clienteId,
+  SagaHarness,
+  VEHICLE_ID as veiculoId,
+  eventually,
+  wait,
+} from './support/saga-harness';
 
 jest.setTimeout(30_000);
 
 describe('saga coreografada (e2e)', () => {
-  const prefix = `saga-${randomUUID().slice(0, 8)}`;
-  const exchange = `${prefix}.events`;
-  const queue = `${prefix}.service-order`;
-  const tap = `${prefix}.tap`;
-  const queues = [tap, queue, `${queue}.retry`, `${queue}.dlq`];
-  const workshop = new FakeWorkshopApi();
-  const token = new JwtService().sign(
-    { sub: 42, roles: 'admin' },
-    { secret: process.env.JWT_ACCESS_SECRET, expiresIn: '5m' },
-  );
-  let admin: ChannelModel;
-  let channel: ConfirmChannel;
-  let app: INestApplication<App>;
-  let prisma: PrismaService;
-  const seen: MessageEnvelope[] = [];
+  const harness = new SagaHarness('saga');
+  const { seen, prisma } = harness;
+  const start = (env?: NodeJS.ProcessEnv) => harness.start(env);
+  const api = (...args: Parameters<SagaHarness['api']>) => harness.api(...args);
+  const open = (...args: Parameters<SagaHarness['open']>) =>
+    harness.open(...args);
+  const emit = (...args: Parameters<SagaHarness['emit']>) =>
+    harness.emit(...args);
+  const received = (...args: Parameters<SagaHarness['received']>) =>
+    harness.received(...args);
+  const typesFor = (...args: Parameters<SagaHarness['typesFor']>) =>
+    harness.typesFor(...args);
+  const statusOf = (...args: Parameters<SagaHarness['statusOf']>) =>
+    harness.statusOf(...args);
+  const reaches = (...args: Parameters<SagaHarness['reaches']>) =>
+    harness.reaches(...args);
 
-  const start = async (sagaEnv: NodeJS.ProcessEnv = {}) => {
-    const moduleRef = await Test.createTestingModule({
-      imports: [
-        DatabaseModule,
-        AuthModule,
-        MessagingModule.forRoot({
-          durable: true,
-          config: new MessagingConfig({
-            MESSAGING_DRIVER: 'rabbitmq',
-            RABBITMQ_URL: getTestBrokerUrl(),
-            MESSAGING_EXCHANGE: exchange,
-            MESSAGING_INBOUND_QUEUE: queue,
-            MESSAGING_MAX_ATTEMPTS: '2',
-            MESSAGING_RETRY_DELAY_MS: '200',
-            OUTBOX_POLL_INTERVAL_MS: '50',
-          }),
-        }),
-        ServiceOrderModule,
-      ],
-      providers: [{ provide: APP_FILTER, useClass: DomainExceptionFilter }],
-    })
-      .overrideProvider(WorkshopConfig)
-      .useValue(new WorkshopConfig({ WORKSHOP_API_BASE_URL: workshop.baseUrl }))
-      .overrideProvider(SagaConfig)
-      .useValue(
-        new SagaConfig({
-          SAGA_ENABLED: 'true',
-          SAGA_TIMEOUT_CHECK_INTERVAL_MS: '100',
-          ...sagaEnv,
-        }),
-      )
-      .compile();
-    app = moduleRef.createNestApplication({ logger: false });
-    setupApp(app);
-    await app.init();
-    await eventually(() => app.get(RabbitMqBroker).connected || undefined);
-  };
-  const api = (
-    method: 'get' | 'post' | 'patch' | 'delete',
-    path: string,
-    body?: object,
-  ) =>
-    request(app.getHttpServer())
-      [method](`/ordens-servico${path}`)
-      .set('authorization', `Bearer ${token}`)
-      .send(body);
-  const open = async () => {
-    const res = await api('post', '', { mecanicoId: 7, clienteId, veiculoId });
-    expect(res.status).toBe(201);
-    const id = (res.body as { osId: string }).osId;
-    await api('post', `/${id}/pecas`, { pecaId: 1, qtd: 2 }).expect(201);
-    await api('post', `/${id}/servicos`, {
-      servicoId: 1,
-      quantidade: 1,
-    }).expect(201);
-    return id;
-  };
-  const emit = async (
-    type: string,
-    orderId: string,
-    extra: object = {},
-    envelope?: MessageEnvelope,
-  ) => {
-    const message =
-      envelope ??
-      createEnvelope(
-        type,
-        { orderId, ...extra },
-        {
-          sagaId: orderId,
-          correlationId: `corr-${orderId}`,
-        },
-      );
-    channel.publish(exchange, type, Buffer.from(JSON.stringify(message)), {
-      persistent: true,
-    });
-    await (
-      channel as unknown as { waitForConfirms(): Promise<void> }
-    ).waitForConfirms?.();
-    return message;
-  };
-  const received = (orderId: string, type: string) =>
-    eventually(() => seen.find((e) => e.sagaId === orderId && e.type === type));
-  const typesFor = (orderId: string) =>
-    seen.filter((e) => e.sagaId === orderId).map((e) => e.type);
-  const statusOf = async (id: string) =>
-    ((await api('get', `/${id}`)).body as { status: string }).status;
-  const reaches = (id: string, status: string) =>
-    eventually(async () =>
-      (await statusOf(id)) === status ? true : undefined,
-    );
-  const cleanDatabase = async () => {
-    await prisma.serviceOrderSaga.deleteMany();
-    await prisma.serviceOrderItem.deleteMany();
-    await prisma.serviceOrderStatusHistory.deleteMany();
-    await prisma.serviceOrder.deleteMany();
-    await prisma.outboxMessage.deleteMany();
-    await prisma.processedMessage.deleteMany();
-  };
-
-  beforeAll(async () => {
-    await workshop.start();
-    workshop.on('/usuarios/7', respond(200, { idUsuario: 7, nome: 'Maria' }));
-    workshop.on(
-      `/clientes/${clienteId}`,
-      respond(200, {
-        clienteId,
-        nome: 'Ana',
-        numDocumento: '11144477735',
-        veiculos: [
-          {
-            veiculoId,
-            placa: 'ABC1D23',
-            marca: 'Fiat',
-            modelo: 'Uno',
-            deletadoEm: null,
-          },
-        ],
-      }),
-    );
-    workshop.on(
-      '/pecas/1',
-      respond(200, { pecaId: 1, nome: 'Filtro', qtdEstoque: 5, valorUn: 19.9 }),
-    );
-    workshop.on(
-      '/servico/1',
-      respond(200, { servicoId: 1, descricao: 'Troca', valor: 100 }),
-    );
-    admin = await connect(getTestBrokerUrl());
-    channel = await admin.createConfirmChannel();
-    channel.on('error', () => undefined);
-    await channel.assertExchange(exchange, 'topic', { durable: true });
-    await channel.assertQueue(tap, { durable: true });
-    for (const key of ['service-order.#', 'stock.#']) {
-      await channel.bindQueue(tap, exchange, key);
-    }
-    await channel.consume(tap, (message) => {
-      if (!message) return;
-      seen.push(JSON.parse(message.content.toString()) as MessageEnvelope);
-      channel.ack(message);
-    });
-    prisma = new PrismaService();
-    await prisma.onModuleInit();
-  });
-
-  beforeEach(async () => {
-    seen.length = 0;
-    await cleanDatabase();
-  });
-
-  afterEach(async () => {
-    await app?.close();
-    const cleanup = await admin.createChannel();
-    cleanup.on('error', () => undefined);
-    for (const name of queues.slice(1)) {
-      await cleanup.purgeQueue(name).catch(() => undefined);
-    }
-    await cleanup.close().catch(() => undefined);
-    await cleanDatabase();
-  });
-
-  afterAll(async () => {
-    for (const name of queues)
-      await channel.deleteQueue(name).catch(() => undefined);
-    await channel.deleteExchange(exchange);
-    await admin.close();
-    await prisma.onModuleDestroy();
-    await workshop.stop();
-  });
+  beforeAll(() => harness.setup());
+  afterEach(() => harness.stop());
+  afterAll(() => harness.teardown());
 
   it('caminho feliz: diagnóstico, orçamento, pagamento, execução e entrega', async () => {
     await start();
@@ -348,10 +146,10 @@ describe('saga coreografada (e2e)', () => {
     });
   });
 
-  it('evento duplicado é processado uma vez e evento fora de ordem é ignorado', async () => {
+  it('evento duplicado é processado uma vez e evento adiantado demais vai para a DLQ', async () => {
     await start();
     const id = await open();
-    await emit('execution.completed', id);
+    const early = await emit('execution.completed', id);
     const completed = await emit('diagnosis.completed', id);
     await emit('diagnosis.completed', id, {}, completed);
     await reaches(id, 'aguardando_aprovacao');
@@ -359,7 +157,33 @@ describe('saga coreografada (e2e)', () => {
     expect(
       typesFor(id).filter((t) => t === 'service-order.quote-requested'),
     ).toHaveLength(1);
-    expect(await prisma.processedMessage.count()).toBe(2);
+    const dead = await eventually(async () => {
+      const got = await harness.broker.get(`${harness.queue}.dlq`, {
+        noAck: true,
+      });
+      return got === false ? undefined : got;
+    });
+    expect(
+      (JSON.parse(dead.content.toString()) as { messageId: string }).messageId,
+    ).toBe(early.messageId);
+    expect(String(dead.properties.headers?.['x-failure-reason'])).toContain(
+      'chegou antes da hora',
+    );
+    expect(await prisma.processedMessage.count()).toBe(1);
+  });
+
+  it('eventos rápidos do Billing chegando fora de ordem não se perdem', async () => {
+    await start();
+    const id = await open();
+    await emit('diagnosis.completed', id);
+    await reaches(id, 'aguardando_aprovacao');
+    await emit('payment.confirmed', id, { paymentId: 'p1' });
+    await emit('quote.approved', id);
+    await emit('quote.sent', id);
+    await reaches(id, 'em_execucao');
+    expect(
+      await prisma.serviceOrderSaga.findUnique({ where: { orderId: id } }),
+    ).toMatchObject({ step: 'IN_EXECUTION' });
   });
 
   it('payload fora do contrato vai direto para a DLQ', async () => {
@@ -367,7 +191,9 @@ describe('saga coreografada (e2e)', () => {
     const id = await open();
     await emit('quote.sent', id, { quoteId: '' });
     const dead = await eventually(async () => {
-      const got = await channel.get(`${queue}.dlq`, { noAck: true });
+      const got = await harness.broker.get(`${harness.queue}.dlq`, {
+        noAck: true,
+      });
       return got === false ? undefined : got;
     });
     expect(dead.properties.headers).toMatchObject({ 'x-attempt': 1 });

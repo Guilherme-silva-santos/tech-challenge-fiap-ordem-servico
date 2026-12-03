@@ -1,6 +1,14 @@
 import { EventEmitter } from 'node:events';
 import { Logger } from '@nestjs/common';
 import { connect, type ChannelModel, type ConsumeMessage } from 'amqplib';
+import { SpanKind, trace } from '@opentelemetry/api';
+import {
+  createTestMetrics,
+  registerTestTracing,
+  traceIdOf,
+} from '../../../../test/support/telemetry';
+import { captureTraceContext } from '../../../observability/trace-context';
+import { currentSagaContext } from '../../../saga-context/saga-context';
 import { InMemoryProcessedMessageStore } from '../../idempotency/processed-message.store';
 import { MessageDispatcher } from '../../message-dispatcher';
 import { createEnvelope } from '../../message-envelope';
@@ -14,6 +22,9 @@ import {
 } from './rabbitmq-broker';
 
 jest.mock('amqplib', () => ({ connect: jest.fn() }));
+
+const spans = registerTestTracing();
+const tracer = trace.getTracer('test');
 
 type Confirm = (error: unknown) => void;
 type Sent = {
@@ -99,6 +110,14 @@ class FakeConnection extends EventEmitter {
   close = jest.fn(() => Promise.resolve());
 }
 
+function withoutTrace(headers: unknown): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(headers as Record<string, unknown>).filter(
+      ([name]) => name !== 'traceparent' && name !== 'tracestate',
+    ),
+  );
+}
+
 const config = new MessagingConfig({
   MESSAGING_DRIVER: 'rabbitmq',
   RABBITMQ_URL: 'amqp://u:p@broker.test',
@@ -133,6 +152,7 @@ describe('RabbitMqBroker', () => {
   let consumer: FakeChannel;
   let handle: jest.Mock;
   let broker: RabbitMqBroker;
+  let telemetry: ReturnType<typeof createTestMetrics>;
   let logs: Record<'error' | 'warn' | 'log', jest.SpyInstance>;
 
   const connectBroker = async () => {
@@ -150,7 +170,7 @@ describe('RabbitMqBroker', () => {
   const forwarded = () =>
     publisher.sent.map(({ target, options }) => ({
       target,
-      headers: options.headers,
+      headers: withoutTrace(options.headers),
     }));
 
   beforeEach(() => {
@@ -172,7 +192,9 @@ describe('RabbitMqBroker', () => {
     handle = jest.fn().mockResolvedValue(undefined);
     dispatcher.register({ type: 'quote.approved', handle });
     dispatcher.register({ type: 'payment.confirmed', handle });
-    broker = new RabbitMqBroker(config, dispatcher);
+    telemetry = createTestMetrics();
+    broker = new RabbitMqBroker(config, dispatcher, telemetry.metrics);
+    spans.reset();
     logs = {
       error: jest.spyOn(Logger.prototype, 'error').mockImplementation(),
       warn: jest.spyOn(Logger.prototype, 'warn').mockImplementation(),
@@ -244,6 +266,9 @@ describe('RabbitMqBroker', () => {
     it('publica com confirmação e propriedades', async () => {
       await connectBroker();
       await broker.publish('workshop.events', envelope);
+      publisher.sent[0].options.headers = withoutTrace(
+        publisher.sent[0].options.headers,
+      );
       expect(publisher.sent).toEqual([
         {
           target: 'workshop.events',
@@ -405,6 +430,123 @@ describe('RabbitMqBroker', () => {
         throw new Error('fechado');
       });
       await expect(receive(delivery(envelope))).resolves.toBeUndefined();
+    });
+  });
+
+  describe('observabilidade', () => {
+    const envelope = createEnvelope('quote.approved', {}, opts);
+    const finished = (name: string) =>
+      spans.getFinishedSpans().filter((span) => span.name === name);
+
+    it('publica continuando o trace guardado no outbox', async () => {
+      await connectBroker();
+      let carrier: Record<string, string> | undefined;
+      let requestSpan: { traceId: string; spanId: string } | undefined;
+      tracer.startActiveSpan('POST /ordens-servico', (span) => {
+        carrier = captureTraceContext();
+        requestSpan = span.spanContext();
+        span.end();
+      });
+      await broker.publish('workshop.events', envelope, carrier);
+      const [producer] = finished('publish quote.approved');
+      expect(producer.kind).toBe(SpanKind.PRODUCER);
+      expect(producer.spanContext().traceId).toBe(requestSpan?.traceId);
+      expect(producer.parentSpanContext?.spanId).toBe(requestSpan?.spanId);
+      const { headers } = publisher.sent[0].options as {
+        headers: Record<string, unknown>;
+      };
+      expect(traceIdOf(headers.traceparent)).toBe(requestSpan?.traceId);
+      expect(headers).toMatchObject({ sagaId: 's', version: 1 });
+      expect(await telemetry.read('messaging.messages.published')).toEqual([
+        { attributes: { type: 'quote.approved' }, value: 1 },
+      ]);
+    });
+
+    it('sem trace guardado usa o contexto ativo e marca erro na falha', async () => {
+      await connectBroker();
+      publisher.confirmWith = () => new Error('nack');
+      await expect(broker.publish('x', envelope)).rejects.toThrow();
+      const [producer] = finished('publish quote.approved');
+      expect(producer.parentSpanContext).toBeUndefined();
+      expect(producer.status).toMatchObject({ code: 2 });
+    });
+
+    it('consome dentro do trace de origem, com sagaId no contexto', async () => {
+      await connectBroker();
+      let origin: string | undefined;
+      let carrier: Record<string, string> | undefined;
+      tracer.startActiveSpan('origem', (span) => {
+        origin = span.spanContext().traceId;
+        carrier = captureTraceContext();
+        span.end();
+      });
+      let seenTrace: string | undefined;
+      let seenSaga: unknown;
+      let sagaAtWarn: unknown;
+      logs.warn.mockImplementation(() => {
+        sagaAtWarn = currentSagaContext();
+      });
+      handle.mockImplementation(() => {
+        seenTrace = trace.getActiveSpan()?.spanContext().traceId;
+        seenSaga = currentSagaContext();
+        return Promise.reject(new Error('falhou'));
+      });
+      const message = delivery(envelope, { ...carrier });
+      (message.properties as { type?: string }).type = 'quote.approved';
+      await receive(message);
+      expect(seenTrace).toBe(origin);
+      expect(seenSaga).toEqual(opts);
+      const [consumer] = finished('process quote.approved');
+      expect(consumer.kind).toBe(SpanKind.CONSUMER);
+      expect(consumer.spanContext().traceId).toBe(origin);
+      expect(consumer.attributes).toMatchObject({
+        'messaging.message.id': envelope.messageId,
+        'saga.id': 's',
+      });
+      expect(consumer.status).toMatchObject({ code: 2, message: 'falhou' });
+      const retry = publisher.sent[0].options as {
+        headers: Record<string, unknown>;
+      };
+      expect(traceIdOf(retry.headers.traceparent)).toBe(origin);
+      expect(String(retry.headers.traceparent).split('-')[2]).toBe(
+        consumer.spanContext().spanId,
+      );
+      expect(sagaAtWarn).toEqual(opts);
+    });
+
+    it('conta mensagens consumidas por resultado', async () => {
+      await connectBroker();
+      await receive(delivery(envelope));
+      await receive(delivery(envelope));
+      handle.mockRejectedValue(new Error('x'));
+      const other = createEnvelope('payment.confirmed', {}, opts);
+      await receive(delivery(other));
+      await receive(delivery(other, { 'x-attempt': 2 }));
+      await receive(delivery(Buffer.from('{')));
+      const points = await telemetry.read('messaging.messages.consumed');
+      expect(
+        points
+          .map(({ attributes, value }) => [
+            attributes.type,
+            attributes.outcome,
+            value,
+          ])
+          .sort(),
+      ).toEqual(
+        [
+          ['quote.approved', 'processed', 1],
+          ['quote.approved', 'duplicate', 1],
+          ['payment.confirmed', 'retried', 1],
+          ['payment.confirmed', 'dead_lettered', 1],
+          ['invalido', 'dead_lettered', 1],
+        ].sort(),
+      );
+    });
+
+    it('usa um nome genérico para mensagem sem tipo', async () => {
+      await connectBroker();
+      await receive(delivery(Buffer.from('{')));
+      expect(finished('process desconhecido')).toHaveLength(1);
     });
   });
 

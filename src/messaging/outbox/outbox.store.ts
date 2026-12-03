@@ -1,9 +1,14 @@
 import { Injectable } from '@nestjs/common';
+import {
+  captureTraceContext,
+  type TraceCarrier,
+} from '../../observability/trace-context';
 import type { MessageEnvelope } from '../message-envelope';
 
 export type OutboxRecord = {
   destination: string;
   envelope: MessageEnvelope;
+  traceContext?: TraceCarrier;
 };
 
 export type OutboxPublish = (record: OutboxRecord) => Promise<void>;
@@ -14,6 +19,7 @@ export abstract class OutboxStore {
     limit: number,
     publish: OutboxPublish,
   ): Promise<number>;
+  abstract countPending(): Promise<number>;
 }
 
 @Injectable()
@@ -21,7 +27,11 @@ export class InMemoryOutboxStore extends OutboxStore {
   private readonly pending = new Map<string, OutboxRecord>();
 
   add(destination: string, envelope: MessageEnvelope): Promise<void> {
-    this.pending.set(envelope.messageId, { destination, envelope });
+    this.pending.set(envelope.messageId, {
+      destination,
+      envelope,
+      traceContext: captureTraceContext(),
+    });
     return Promise.resolve();
   }
 
@@ -32,6 +42,10 @@ export class InMemoryOutboxStore extends OutboxStore {
       this.pending.delete(record.envelope.messageId);
     }
     return batch.length;
+  }
+
+  countPending(): Promise<number> {
+    return Promise.resolve(this.pending.size);
   }
 
   get size(): number {
