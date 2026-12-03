@@ -7,7 +7,8 @@ metadata:
     app.kubernetes.io/name: service-order-service
     app.kubernetes.io/part-of: tech-challenge-fiap
 spec:
-  replicas: 1
+  replicas: 2
+  revisionHistoryLimit: 5
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -22,20 +23,60 @@ spec:
         app.kubernetes.io/name: service-order-service
         app.kubernetes.io/part-of: tech-challenge-fiap
     spec:
+      serviceAccountName: service-order-service
+      automountServiceAccountToken: false
       terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: service-order-service
+      initContainers:
+        - name: wait-migrate
+          image: registry.k8s.io/kubectl:v1.33.4
+          imagePullPolicy: IfNotPresent
+          args:
+            - wait
+            - --namespace=tech-challenge
+            - --for=condition=complete
+            - --timeout=300s
+            - job/service-order-migrate
+          securityContext:
+            runAsUser: 65532
+            runAsGroup: 65532
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: kube-api-access
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
       containers:
         - name: service-order-service
           image: service-order-service:latest
           imagePullPolicy: IfNotPresent
-          command: ["node", "dist/main"]
           lifecycle:
             preStop:
               exec:
                 command: ["sh", "-c", "sleep 5"]
           securityContext:
-            runAsNonRoot: true
             runAsUser: 1000
             runAsGroup: 1000
+            readOnlyRootFilesystem: true
             allowPrivilegeEscalation: false
             capabilities:
               drop: ["ALL"]
@@ -61,6 +102,12 @@ spec:
                 secretKeyRef:
                   name: service-order-service-secrets
                   key: JWT_ACCESS_SECRET
+            - name: OTEL_EXPORTER_OTLP_HEADERS
+              valueFrom:
+                secretKeyRef:
+                  name: service-order-service-secrets
+                  key: OTEL_EXPORTER_OTLP_HEADERS
+                  optional: true
           startupProbe:
             httpGet:
               path: /health/live
@@ -88,3 +135,20 @@ spec:
             limits:
               cpu: 500m
               memory: 512Mi
+      volumes:
+        - name: kube-api-access
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        fieldPath: metadata.namespace

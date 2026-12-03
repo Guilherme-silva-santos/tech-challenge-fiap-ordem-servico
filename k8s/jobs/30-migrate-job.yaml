@@ -1,0 +1,75 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: service-order-migrate
+  namespace: tech-challenge
+  labels:
+    app.kubernetes.io/name: service-order-migrate
+    app.kubernetes.io/part-of: tech-challenge-fiap
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: service-order-migrate
+        app.kubernetes.io/part-of: tech-challenge-fiap
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: wait-db
+          image: postgres:16-alpine
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - trap 'exit 143' TERM; until pg_isready -q -d "${SERVICE_ORDER_DATABASE_URL%%\?*}"; do echo "aguardando o banco"; sleep 2; done
+          env:
+            - name: SERVICE_ORDER_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: service-order-service-secrets
+                  key: SERVICE_ORDER_DATABASE_URL
+          securityContext:
+            runAsUser: 70
+            runAsGroup: 70
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+      containers:
+        - name: migrate
+          image: service-order-service-migrate:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: SERVICE_ORDER_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: service-order-service-secrets
+                  key: SERVICE_ORDER_DATABASE_URL
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi

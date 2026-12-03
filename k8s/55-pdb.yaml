@@ -1,0 +1,13 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: service-order-service
+  namespace: tech-challenge
+  labels:
+    app.kubernetes.io/name: service-order-service
+    app.kubernetes.io/part-of: tech-challenge-fiap
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: service-order-service
