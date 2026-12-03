@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { LoggerModule as PinoLoggerModule } from 'nestjs-pino';
 import { trace } from '@opentelemetry/api';
+import { stripQuery } from '../../shared/http/strip-query';
 import { currentSagaContext } from '../../saga-context/saga-context';
 
 export function logMixin(): Record<string, unknown> {
@@ -41,7 +42,7 @@ export function logMixin(): Record<string, unknown> {
         redact: ['req.headers.authorization'],
         serializers: {
           req(req: { id: string; method: string; url: string }) {
-            return { id: req.id, method: req.method, url: req.url };
+            return { id: req.id, method: req.method, url: stripQuery(req.url) };
           },
         },
       },

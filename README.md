@@ -4,7 +4,7 @@ Microsserviço de Ordem de Serviço (OS) do Tech Challenge FIAP, Fase 4. NestJS 
 
 ## Estado atual
 
-Em construção. Esta versão contém a base do serviço: health check, logs, traces, banco e a estrutura de mensageria com driver em memória. O banco PostgreSQL está modelado, com migrations e health check. As regras de negócio e os casos de uso da OS também estão prontos, mas ainda não são acessíveis: faltam as rotas HTTP e o RabbitMQ. A gravação no banco e a consulta ao monolito já funcionam.
+Em construção. Esta versão contém a base do serviço: health check, logs, traces, banco e a estrutura de mensageria com driver em memória. O banco PostgreSQL está modelado, com migrations e health check. A API de ordens de serviço está pronta, com regras de negócio, banco e consulta ao monolito. Falta o RabbitMQ.
 
 Decisões do projeto: PostgreSQL próprio, RabbitMQ e saga **coreografada**. A justificativa e os contratos de eventos serão documentados aqui junto com a implementação.
 
@@ -64,6 +64,28 @@ IDs de cliente, veículo, mecânico e catálogo são referências externas ao mo
 
 As restrições `CHECK` ficam na migration, porque o schema do Prisma não as representa.
 
+## API
+
+Mesmas rotas e mesmo JSON do monolito, para o front continuar funcionando. Documentação completa no Swagger (`/docs`).
+
+| Rota | O que faz |
+| --- | --- |
+| `POST /ordens-servico` | abre a OS |
+| `GET /ordens-servico?status=&clienteId=` | lista por prioridade |
+| `GET /ordens-servico/metricas/tempo-medio` | tempo médio de execução |
+| `GET /ordens-servico/:id` | detalhe com histórico |
+| `PATCH /ordens-servico/:id/status` | avança o status |
+| `POST /ordens-servico/:id/aprovar-orcamento` | aprova o orçamento |
+| `DELETE /ordens-servico/:id` | remove |
+| `POST /ordens-servico/:id/{servicos,pecas,insumos}` | inclui item ou altera a quantidade |
+| `DELETE /ordens-servico/:id/{servicos,pecas,insumos}/:itemId` | remove item |
+| `GET /publico/ordens-servico/:id?numDocumento=` | consulta do cliente, sem JWT |
+
+- Toda rota exige o JWT de acesso emitido pelo monolito (HS256), exceto a consulta pública, o health e o Swagger.
+- Erros: `{ statusCode, error, message }`. `409` indica alteração concorrente e `503`, monolito indisponível.
+- A query string não vai para logs nem traces, porque a consulta pública recebe o CPF/CNPJ na URL.
+- A solicitação de aprovação por e-mail (`POST /aprovacao/:osId/solicitar`) não faz parte deste serviço: será do Billing.
+
 ## Consulta ao monolito
 
 Cadastro e catálogo continuam no monolito e são consultados por HTTP, com o JWT de quem fez a requisição. Nome, documento, placa e preço são copiados para a OS, então consultar, cancelar ou avançar uma OS existente não depende do monolito.
@@ -100,6 +122,8 @@ Com o circuito aberto, a chamada falha na hora, sem tocar no monolito. A indispo
 | --- | --- | --- |
 | `PORT` | `3000` | porta HTTP |
 | `SERVICE_ORDER_DATABASE_URL` | obrigatória | conexão com o PostgreSQL do serviço |
+| `JWT_ACCESS_SECRET` | obrigatória | segredo do token de acesso, o mesmo usado pelo monolito |
+| `CORS_ORIGIN` | `http://localhost:5173` | origem do front |
 | `WORKSHOP_API_BASE_URL` | obrigatória | URL do monolito |
 | `WORKSHOP_API_TIMEOUT_MS` | `3000` | tempo limite por chamada ao monolito |
 | `WORKSHOP_API_BREAKER_ERROR_PERCENTAGE` | `50` | o circuito abre acima deste percentual de falhas |
@@ -125,6 +149,8 @@ npm run db:generate
 npm run db:migrate
 npm run start:dev
 ```
+
+Preencha `JWT_ACCESS_SECRET` no `.env` antes de iniciar.
 
 Ou com Docker, já com banco e migrations: `docker compose up --build`. As portas são ajustáveis por `SERVICE_ORDER_DB_PORT` (5434) e `SERVICE_ORDER_API_PORT` (3000).
 

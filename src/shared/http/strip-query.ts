@@ -1,0 +1,3 @@
+export function stripQuery(url: string): string {
+  return url.split('?', 1)[0];
+}
