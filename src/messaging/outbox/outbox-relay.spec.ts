@@ -1,4 +1,6 @@
+import { Logger } from '@nestjs/common';
 import { createEnvelope } from '../message-envelope';
+import { MessagingConfig } from '../messaging.config';
 import { OutboxRelay } from './outbox-relay';
 import { InMemoryOutboxStore } from './outbox.store';
 
@@ -8,12 +10,18 @@ describe('OutboxRelay', () => {
   let store: InMemoryOutboxStore;
   let publish: jest.Mock;
   let relay: OutboxRelay;
+  let errors: jest.SpyInstance;
+  let logs: jest.SpyInstance;
 
   beforeEach(() => {
     store = new InMemoryOutboxStore();
     publish = jest.fn().mockResolvedValue(undefined);
-    relay = new OutboxRelay(store, { publish });
+    relay = new OutboxRelay(store, { publish }, new MessagingConfig({}));
+    errors = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+    logs = jest.spyOn(Logger.prototype, 'log').mockImplementation();
   });
+
+  afterEach(() => jest.restoreAllMocks());
 
   it('publica pendentes na ordem e marca como publicados', async () => {
     const a = createEnvelope('a', {}, opts);
@@ -25,24 +33,38 @@ describe('OutboxRelay', () => {
       ['q1', a],
       ['q2', b],
     ]);
-    expect(await store.pullPending(10)).toEqual([]);
+    expect(store.size).toBe(0);
   });
 
-  it('mantém o pendente quando a publicação falha e tenta de novo', async () => {
-    const a = createEnvelope('a', {}, opts);
-    await store.add('q1', a);
-    publish.mockRejectedValueOnce(new Error('broker fora'));
+  it('publica mais de um lote', async () => {
+    for (let i = 0; i < 120; i += 1) {
+      await store.add('q', createEnvelope(`t${i}`, {}, opts));
+    }
     await relay.flush();
-    expect(await store.pullPending(10)).toHaveLength(1);
+    expect(publish).toHaveBeenCalledTimes(120);
+    expect(store.size).toBe(0);
+  });
+
+  it('para no primeiro erro, mantém o restante e registra o erro uma vez', async () => {
+    await store.add('q1', createEnvelope('a', {}, opts));
+    await store.add('q1', createEnvelope('b', {}, opts));
+    publish.mockRejectedValue(new Error('broker fora'));
     await relay.flush();
-    expect(await store.pullPending(10)).toHaveLength(0);
+    await relay.flush();
+    expect(publish).toHaveBeenCalledTimes(2);
+    expect(store.size).toBe(2);
+    expect(errors).toHaveBeenCalledTimes(1);
+    publish.mockResolvedValue(undefined);
+    await relay.flush();
+    expect(store.size).toBe(0);
+    expect(logs).toHaveBeenCalledWith('Publicação do outbox normalizada');
   });
 
   it('drena periodicamente e para no destroy', async () => {
     jest.useFakeTimers();
     try {
       await store.add('q1', createEnvelope('a', {}, opts));
-      relay.onModuleInit();
+      relay.onApplicationBootstrap();
       await jest.advanceTimersByTimeAsync(1000);
       expect(publish).toHaveBeenCalledTimes(1);
       await relay.onModuleDestroy();

@@ -3,6 +3,7 @@ import { TerminusModule } from '@nestjs/terminus';
 import { Test } from '@nestjs/testing';
 import { PrismaService } from '../database/prisma.service';
 import { MessagingConfig } from '../messaging/messaging.config';
+import { MessagingStatus } from '../messaging/messaging-status';
 import { DatabaseHealthIndicator } from './database.health';
 import { HealthController } from './health.controller';
 import { MessagingHealthIndicator } from './messaging.health';
@@ -20,6 +21,7 @@ describe('HealthController', () => {
         MessagingHealthIndicator,
         DatabaseHealthIndicator,
         { provide: MessagingConfig, useValue: new MessagingConfig({}) },
+        { provide: MessagingStatus, useValue: { isConnected: () => false } },
         { provide: PrismaService, useValue: { $queryRaw: queryRaw } },
       ],
     }).compile();
@@ -40,7 +42,7 @@ describe('HealthController', () => {
     const result = await controller.ready();
     expect(result.info).toEqual({
       database: { status: 'up' },
-      messaging: { status: 'up', driver: 'memory' },
+      messaging: { status: 'up', driver: 'memory', connected: false },
     });
   });
 

@@ -31,7 +31,7 @@ describe('health (e2e)', () => {
     expect(res.body).toMatchObject({
       info: {
         database: { status: 'up' },
-        messaging: { status: 'up', driver: 'memory' },
+        messaging: { status: 'up', driver: 'memory', connected: true },
       },
     });
   });

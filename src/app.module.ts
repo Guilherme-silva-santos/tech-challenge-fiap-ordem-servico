@@ -13,7 +13,7 @@ import { ServiceOrderModule } from './service-order/service-order.module';
     LoggerModule,
     AuthModule,
     DatabaseModule,
-    MessagingModule.forRoot(),
+    MessagingModule.forRoot({ durable: true }),
     HealthModule,
     ServiceOrderModule,
   ],

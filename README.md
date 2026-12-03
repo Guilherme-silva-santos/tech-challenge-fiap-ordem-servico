@@ -4,22 +4,38 @@ Microsserviço de Ordem de Serviço (OS) do Tech Challenge FIAP, Fase 4. NestJS 
 
 ## Estado atual
 
-Em construção. Esta versão contém a base do serviço: health check, logs, traces, banco e a estrutura de mensageria com driver em memória. O banco PostgreSQL está modelado, com migrations e health check. A API de ordens de serviço está pronta, com regras de negócio, banco e consulta ao monolito. Falta o RabbitMQ.
+Em construção. Esta versão contém a base do serviço: health check, logs, traces, banco e a estrutura de mensageria com driver em memória. O banco PostgreSQL está modelado, com migrations e health check. A API de ordens de serviço está pronta, com regras de negócio, banco e consulta ao monolito. A mensageria com RabbitMQ (outbox, inbox, retry e DLQ) também está pronta; os eventos da saga entram na próxima etapa.
 
 Decisões do projeto: PostgreSQL próprio, RabbitMQ e saga **coreografada**. A justificativa e os contratos de eventos serão documentados aqui junto com a implementação.
 
 ## Mensageria
 
-| Porta | Para que serve | Implementação atual |
-| --- | --- | --- |
-| `MessagePublisher` | publica um envelope em um destino | `InMemoryMessageBus` |
-| `OutboxStore` | guarda mensagens a publicar | `InMemoryOutboxStore` |
-| `ProcessedMessageStore` | registra mensagens já processadas | `InMemoryProcessedMessageStore` |
-| `MessageHandler` | trata um tipo de mensagem | registrado com `MessagingModule.forFeature([...])` |
+RabbitMQ com exchange `topic` (`workshop.events`). O tipo do evento é a routing key.
+
+```mermaid
+flowchart LR
+  subgraph Serviço de OS
+    TX[(Postgres: OS + outbox<br/>na mesma transação)] --> R[Relay do outbox]
+    C[Consumidor] --> H[Handler + inbox<br/>na mesma transação]
+  end
+  R -- publica com confirmação --> X{{workshop.events}}
+  X -- eventos com handler --> Q[service-order-service.events]
+  Q --> C
+  C -- falhou --> RT[.retry<br/>espera e volta]
+  RT --> Q
+  C -- inválida ou esgotou tentativas --> D[.dlq]
+```
+
+- **Outbox:** o evento é gravado na mesma transação que a OS. O relay publica em ordem e só marca como publicado depois da confirmação do broker. Um lock no Postgres garante que só uma réplica publique por vez.
+- **Inbox:** o `messageId` é registrado em `processed_messages` na mesma transação do handler. Mensagem repetida é ignorada; se o handler falhar, tudo é desfeito e a mensagem é processada de novo.
+- **Retry e DLQ:** falha no handler vai para `.retry` e volta depois de `MESSAGING_RETRY_DELAY_MS`. Depois de `MESSAGING_MAX_ATTEMPTS` tentativas, ou se a mensagem for inválida, vai para `.dlq`, com o motivo no header `x-failure-reason`.
+- **Broker fora do ar:** a API continua funcionando, os eventos ficam no outbox e o serviço reconecta sozinho, com espera crescente. O `/health/ready` mostra `connected` sem derrubar a réplica.
+- **Desligamento:** para de consumir, espera as mensagens em andamento e confirma antes de fechar.
+- A entrega é *at-least-once*: quem consome eventos deste serviço também precisa ignorar `messageId` repetido.
 
 Envelope: `{ messageId, type, version, sagaId, correlationId, occurredAt, payload }`.
 
-O driver em memória não é durável: serve para desenvolvimento e testes.
+O driver `memory` não é durável e serve para testes. Mudar `MESSAGING_RETRY_DELAY_MS` depois que a fila `.retry` existe exige apagar essa fila, porque o RabbitMQ não altera os argumentos de uma fila já criada.
 
 ## Domínio
 
@@ -135,7 +151,13 @@ Com o circuito aberto, a chamada falha na hora, sem tocar no monolito. A indispo
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | - | destino OTLP dos traces |
 | `OTEL_TRACES_EXPORTER` | - | `console` imprime os spans no stdout |
 | `OTEL_SDK_DISABLED` | - | `true` desliga os traces |
-| `MESSAGING_DRIVER` | `memory` | único valor aceito por enquanto |
+| `MESSAGING_DRIVER` | `memory` | `rabbitmq` ou `memory` (só testes) |
+| `RABBITMQ_URL` | obrigatória com `rabbitmq` | conexão com o RabbitMQ |
+| `MESSAGING_EXCHANGE` | `workshop.events` | exchange dos eventos |
+| `MESSAGING_PREFETCH` | `10` | mensagens processadas em paralelo |
+| `MESSAGING_MAX_ATTEMPTS` | `5` | tentativas antes da DLQ |
+| `MESSAGING_RETRY_DELAY_MS` | `5000` | espera entre tentativas |
+| `MESSAGING_PUBLISH_TIMEOUT_MS` | `5000` | tempo máximo pela confirmação do broker |
 | `MESSAGING_INBOUND_QUEUE` | `service-order-service.events` | fila de entrada |
 | `OUTBOX_POLL_INTERVAL_MS` | `1000` | intervalo de publicação do outbox |
 
@@ -144,7 +166,7 @@ Com o circuito aberto, a chamada falha na hora, sem tocar no monolito. A indispo
 ```bash
 cp .env.example .env
 npm ci
-npm run db:up
+npm run infra:up
 npm run db:generate
 npm run db:migrate
 npm run start:dev
@@ -168,7 +190,7 @@ npm run test:e2e
 
 Cobertura mínima global: 80%.
 
-O e2e usa um Postgres real (`npm run db:up`) e cria um banco separado, `service_order_test`. `TEST_DATABASE_URL` troca o destino, e o nome do banco precisa terminar com `_test`, porque os testes apagam dados.
+O e2e usa Postgres e RabbitMQ reais (`npm run infra:up`) e cria um banco separado, `service_order_test`. `TEST_DATABASE_URL` troca o destino, e o nome do banco precisa terminar com `_test`, porque os testes apagam dados. `TEST_RABBITMQ_URL` troca o broker; os testes criam filas com nomes únicos e as apagam no fim.
 
 ## Branch e CI
 

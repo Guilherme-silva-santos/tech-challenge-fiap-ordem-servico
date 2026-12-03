@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ProcessedMessageStore } from './idempotency/processed-message.store';
 import type { MessageHandler } from './message-handler';
 import type { MessageEnvelope } from './message-envelope';
+import { TransactionRunner } from './transaction/transaction-runner';
 import { runInSagaContext } from '../saga-context/saga-context';
 
 @Injectable()
@@ -9,7 +10,10 @@ export class MessageDispatcher {
   private readonly logger = new Logger(MessageDispatcher.name);
   private readonly handlers = new Map<string, MessageHandler>();
 
-  constructor(private readonly processed: ProcessedMessageStore) {}
+  constructor(
+    private readonly processed: ProcessedMessageStore,
+    private readonly transactions: TransactionRunner,
+  ) {}
 
   register(handler: MessageHandler): void {
     if (this.handlers.has(handler.type)) {
@@ -18,24 +22,27 @@ export class MessageDispatcher {
     this.handlers.set(handler.type, handler);
   }
 
+  types(): string[] {
+    return [...this.handlers.keys()];
+  }
+
   dispatch(envelope: MessageEnvelope): Promise<void> {
-    const { sagaId, correlationId } = envelope;
+    const { sagaId, correlationId, messageId, type } = envelope;
     return runInSagaContext({ sagaId, correlationId }, async () => {
-      const handler = this.handlers.get(envelope.type);
+      const handler = this.handlers.get(type);
       if (!handler) {
         this.logger.warn(
-          `Sem handler para "${envelope.type}"; mensagem ${envelope.messageId} descartada`,
+          `Sem handler para "${type}"; mensagem ${messageId} descartada`,
         );
         return;
       }
-      if (await this.processed.has(envelope.messageId)) {
-        this.logger.log(
-          `Mensagem ${envelope.messageId} já processada; ignorada`,
-        );
-        return;
-      }
-      await handler.handle(envelope);
-      await this.processed.markProcessed(envelope.messageId);
+      await this.transactions.run(async () => {
+        if (!(await this.processed.markProcessed(messageId, type))) {
+          this.logger.log(`Mensagem ${messageId} já processada; ignorada`);
+          return;
+        }
+        await handler.handle(envelope);
+      });
     });
   }
 }

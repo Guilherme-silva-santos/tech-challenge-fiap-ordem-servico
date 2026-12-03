@@ -1,20 +1,22 @@
 import { Injectable } from '@nestjs/common';
+import { ImmediateTransactionRunner } from '../transaction/transaction-runner';
 
 export abstract class ProcessedMessageStore {
-  abstract has(messageId: string): Promise<boolean>;
-  abstract markProcessed(messageId: string): Promise<void>;
+  abstract markProcessed(messageId: string, type: string): Promise<boolean>;
 }
 
 @Injectable()
 export class InMemoryProcessedMessageStore extends ProcessedMessageStore {
   private readonly processed = new Set<string>();
 
-  has(messageId: string): Promise<boolean> {
-    return Promise.resolve(this.processed.has(messageId));
+  constructor(private readonly transactions: ImmediateTransactionRunner) {
+    super();
   }
 
-  markProcessed(messageId: string): Promise<void> {
+  markProcessed(messageId: string): Promise<boolean> {
+    if (this.processed.has(messageId)) return Promise.resolve(false);
     this.processed.add(messageId);
-    return Promise.resolve();
+    this.transactions.onRollback(() => this.processed.delete(messageId));
+    return Promise.resolve(true);
   }
 }

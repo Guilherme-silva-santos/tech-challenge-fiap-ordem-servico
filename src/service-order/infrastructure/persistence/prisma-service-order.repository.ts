@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { PrismaService } from '../../../database/prisma.service';
+import { TransactionContext } from '../../../database/transaction-context';
 import type { ServiceOrder } from '../../domain/service-order.entity';
 import { ServiceOrderConflictException } from '../../domain/service-order.exceptions';
 import {
@@ -24,12 +24,13 @@ const CONSISTENT_READ = {
 
 @Injectable()
 export class PrismaServiceOrderRepository extends ServiceOrderRepository {
-  constructor(private readonly prisma: PrismaService) {
+  constructor(private readonly transactions: TransactionContext) {
     super();
   }
 
   async save(order: ServiceOrder): Promise<void> {
-    await this.prisma.$transaction(async (tx) => {
+    await this.transactions.run(async () => {
+      const tx = this.transactions.client();
       if (order.isNew) await this.insert(tx, order);
       else await this.update(tx, order);
       await tx.serviceOrderItem.createMany({ data: toItemRows(order) });
@@ -44,9 +45,9 @@ export class PrismaServiceOrderRepository extends ServiceOrderRepository {
 
   async findById(id: string): Promise<ServiceOrder | null> {
     if (!UUID_PATTERN.test(id)) return null;
-    const row = await this.prisma.$transaction(
-      (tx) =>
-        tx.serviceOrder.findFirst({
+    const row = await this.transactions.run(
+      () =>
+        this.transactions.client().serviceOrder.findFirst({
           where: { id, deletedAt: null },
           include: SERVICE_ORDER_INCLUDE,
         }),
@@ -56,9 +57,9 @@ export class PrismaServiceOrderRepository extends ServiceOrderRepository {
   }
 
   async findMany(criteria: ServiceOrderCriteria): Promise<ServiceOrder[]> {
-    const rows = await this.prisma.$transaction(
-      (tx) =>
-        tx.serviceOrder.findMany({
+    const rows = await this.transactions.run(
+      () =>
+        this.transactions.client().serviceOrder.findMany({
           where: {
             deletedAt: null,
             status: { in: [...criteria.statuses] },
@@ -74,10 +75,12 @@ export class PrismaServiceOrderRepository extends ServiceOrderRepository {
 
   async findStatusHistory(id: string): Promise<StatusHistoryEntry[]> {
     if (!UUID_PATTERN.test(id)) return [];
-    const rows = await this.prisma.serviceOrderStatusHistory.findMany({
-      where: { serviceOrderId: id },
-      orderBy: { id: 'asc' },
-    });
+    const rows = await this.transactions
+      .client()
+      .serviceOrderStatusHistory.findMany({
+        where: { serviceOrderId: id },
+        orderBy: { id: 'asc' },
+      });
     return rows.map((row) => ({
       id: row.id.toString(),
       previousStatus: row.previousStatus,
@@ -89,7 +92,7 @@ export class PrismaServiceOrderRepository extends ServiceOrderRepository {
   }
 
   async averageExecutionTimeMs(): Promise<number> {
-    const [{ average }] = await this.prisma.$queryRaw<
+    const [{ average }] = await this.transactions.client().$queryRaw<
       { average: number | null }[]
     >`
       SELECT AVG(EXTRACT(EPOCH FROM finished_at - started_at) * 1000)::float8 AS average

@@ -1,4 +1,5 @@
 import { InMemoryProcessedMessageStore } from '../../idempotency/processed-message.store';
+import { ImmediateTransactionRunner } from '../../transaction/transaction-runner';
 import { MessageDispatcher } from '../../message-dispatcher';
 import { createEnvelope } from '../../message-envelope';
 import { MessagingConfig } from '../../messaging.config';
@@ -12,8 +13,12 @@ describe('InMemoryMessageBus', () => {
   const handle = jest.fn();
 
   beforeEach(() => {
+    const runner = new ImmediateTransactionRunner();
     handle.mockReset().mockResolvedValue(undefined);
-    dispatcher = new MessageDispatcher(new InMemoryProcessedMessageStore());
+    dispatcher = new MessageDispatcher(
+      new InMemoryProcessedMessageStore(runner),
+      runner,
+    );
     dispatcher.register({ type: 'in', handle });
     bus = new InMemoryMessageBus(
       dispatcher,

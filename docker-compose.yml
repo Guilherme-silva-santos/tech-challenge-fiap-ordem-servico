@@ -17,6 +17,22 @@ services:
       timeout: 3s
       retries: 30
 
+  rabbitmq:
+    image: rabbitmq:4.1-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: service_order
+      RABBITMQ_DEFAULT_PASS: service_order_dev
+    ports:
+      - "127.0.0.1:${SERVICE_ORDER_RABBITMQ_PORT:-5673}:5672"
+      - "127.0.0.1:${SERVICE_ORDER_RABBITMQ_UI_PORT:-15673}:15672"
+    volumes:
+      - service-order-rabbitmq:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
   migrate:
     image: service-order-service:local
     build: .
@@ -37,11 +53,15 @@ services:
       WORKSHOP_API_BASE_URL: ${WORKSHOP_API_BASE_URL:-http://workshop-api.invalid}
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-}
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173}
-      MESSAGING_DRIVER: memory
+      MESSAGING_DRIVER: rabbitmq
+      RABBITMQ_URL: amqp://service_order:service_order_dev@rabbitmq:5672
       OTEL_SDK_DISABLED: "true"
     depends_on:
       migrate:
         condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
 
 volumes:
   service-order-data:
+  service-order-rabbitmq:

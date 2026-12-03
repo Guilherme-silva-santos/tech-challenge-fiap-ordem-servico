@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../src/database/prisma.service';
+import { TransactionContext } from '../src/database/transaction-context';
 import { Money } from '../src/service-order/domain/money';
 import { ServiceOrder } from '../src/service-order/domain/service-order.entity';
 import { ServiceOrderConflictException } from '../src/service-order/domain/service-order.exceptions';
@@ -17,7 +18,9 @@ import {
 
 describe('PrismaServiceOrderRepository (e2e)', () => {
   const prisma = new PrismaService();
-  const repository = new PrismaServiceOrderRepository(prisma);
+  const repository = new PrismaServiceOrderRepository(
+    new TransactionContext(prisma),
+  );
 
   const open = (
     overrides: Partial<Parameters<typeof ServiceOrder.open>[0]> = {},

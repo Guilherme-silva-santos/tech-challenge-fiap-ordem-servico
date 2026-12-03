@@ -6,10 +6,14 @@ export type OutboxRecord = {
   envelope: MessageEnvelope;
 };
 
+export type OutboxPublish = (record: OutboxRecord) => Promise<void>;
+
 export abstract class OutboxStore {
   abstract add(destination: string, envelope: MessageEnvelope): Promise<void>;
-  abstract pullPending(limit: number): Promise<OutboxRecord[]>;
-  abstract markPublished(messageId: string): Promise<void>;
+  abstract publishPending(
+    limit: number,
+    publish: OutboxPublish,
+  ): Promise<number>;
 }
 
 @Injectable()
@@ -21,12 +25,16 @@ export class InMemoryOutboxStore extends OutboxStore {
     return Promise.resolve();
   }
 
-  pullPending(limit: number): Promise<OutboxRecord[]> {
-    return Promise.resolve([...this.pending.values()].slice(0, limit));
+  async publishPending(limit: number, publish: OutboxPublish): Promise<number> {
+    const batch = [...this.pending.values()].slice(0, limit);
+    for (const record of batch) {
+      await publish(record);
+      this.pending.delete(record.envelope.messageId);
+    }
+    return batch.length;
   }
 
-  markPublished(messageId: string): Promise<void> {
-    this.pending.delete(messageId);
-    return Promise.resolve();
+  get size(): number {
+    return this.pending.size;
   }
 }
