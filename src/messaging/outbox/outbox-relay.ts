@@ -1,33 +1,33 @@
-import { errorMessage } from '../error-message';
 import {
   Injectable,
   Logger,
+  type OnApplicationBootstrap,
   type OnModuleDestroy,
-  type OnModuleInit,
 } from '@nestjs/common';
+import { errorMessage } from '../error-message';
 import { MessagePublisher } from '../message-publisher';
+import { MessagingConfig } from '../messaging.config';
 import { OutboxStore } from './outbox.store';
 
 const BATCH_SIZE = 50;
 
 @Injectable()
-export class OutboxRelay implements OnModuleInit, OnModuleDestroy {
+export class OutboxRelay implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(OutboxRelay.name);
-  private readonly intervalMs = Number(
-    process.env.OUTBOX_POLL_INTERVAL_MS ?? 1000,
-  );
   private timer?: NodeJS.Timeout;
   private running?: Promise<void>;
+  private failing = false;
 
   constructor(
     private readonly outbox: OutboxStore,
     private readonly publisher: MessagePublisher,
+    private readonly config: MessagingConfig,
   ) {}
 
-  onModuleInit(): void {
+  onApplicationBootstrap(): void {
     this.timer = setInterval(() => {
       void this.flush();
-    }, this.intervalMs);
+    }, this.config.outboxPollIntervalMs);
   }
 
   async onModuleDestroy(): Promise<void> {
@@ -46,16 +46,19 @@ export class OutboxRelay implements OnModuleInit, OnModuleDestroy {
 
   private async drain(): Promise<void> {
     try {
-      let batch = await this.outbox.pullPending(BATCH_SIZE);
-      while (batch.length > 0) {
-        for (const { destination, envelope } of batch) {
-          await this.publisher.publish(destination, envelope);
-          await this.outbox.markPublished(envelope.messageId);
-        }
-        batch = await this.outbox.pullPending(BATCH_SIZE);
-      }
+      let published: number;
+      do {
+        published = await this.outbox.publishPending(BATCH_SIZE, (record) =>
+          this.publisher.publish(record.destination, record.envelope),
+        );
+      } while (published === BATCH_SIZE);
+      if (this.failing) this.logger.log('Publicação do outbox normalizada');
+      this.failing = false;
     } catch (error) {
-      this.logger.error(`Falha ao publicar o outbox: ${errorMessage(error)}`);
+      if (!this.failing) {
+        this.logger.error(`Falha ao publicar o outbox: ${errorMessage(error)}`);
+      }
+      this.failing = true;
     }
   }
 }
