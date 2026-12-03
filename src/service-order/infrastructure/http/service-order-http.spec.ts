@@ -12,6 +12,7 @@ import {
   FakeCatalogGateway,
   FakeRegistryGateway,
   FakeServiceOrderRepository,
+  ImmediateUnitOfWork,
   mechanic,
   vehicle,
 } from '../../../../test/support/service-order-fakes';
@@ -25,6 +26,9 @@ import {
   UpstreamUnavailableException,
 } from '../../application/ports/gateway.exceptions';
 import { CatalogGateway } from '../../application/ports/catalog.gateway';
+import { UnitOfWork } from '../../application/ports/unit-of-work';
+import { SagaStateRepository } from '../../application/saga/saga-state.repository';
+import { MessagingModule } from '../../../messaging/messaging.module';
 import { RegistryGateway } from '../../application/ports/registry.gateway';
 import { Money } from '../../domain/money';
 import { ServiceOrderRepository } from '../../domain/service-order.repository';
@@ -94,7 +98,7 @@ describe('API de ordens de serviço', () => {
     };
     catalog = new FakeCatalogGateway();
     const moduleRef = await Test.createTestingModule({
-      imports: [AuthModule, ServiceOrderModule],
+      imports: [AuthModule, MessagingModule.forRoot(), ServiceOrderModule],
       providers: [{ provide: APP_FILTER, useClass: DomainExceptionFilter }],
     })
       .overrideProvider(AuthConfig)
@@ -105,6 +109,10 @@ describe('API de ordens de serviço', () => {
           WORKSHOP_API_BASE_URL: 'http://workshop.invalid',
         }),
       )
+      .overrideProvider(UnitOfWork)
+      .useValue(new ImmediateUnitOfWork())
+      .overrideProvider(SagaStateRepository)
+      .useValue({})
       .overrideProvider(ServiceOrderRepository)
       .useValue(orders)
       .overrideProvider(RegistryGateway)

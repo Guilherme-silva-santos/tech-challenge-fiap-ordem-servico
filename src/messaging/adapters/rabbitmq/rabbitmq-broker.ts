@@ -19,6 +19,7 @@ import { type MessageEnvelope, parseEnvelope } from '../../message-envelope';
 import { MessagePublisher } from '../../message-publisher';
 import { MessagingConfig } from '../../messaging.config';
 import { MessagingStatus } from '../../messaging-status';
+import { PermanentMessageError } from '../../permanent-message.error';
 
 export const ATTEMPT_HEADER = 'x-attempt';
 export const FAILURE_HEADER = 'x-failure-reason';
@@ -185,6 +186,17 @@ export class RabbitMqBroker
     } catch (error) {
       const reason = errorMessage(error);
       const attempt = attemptOf(message) + 1;
+      if (error instanceof PermanentMessageError) {
+        this.logger.error(
+          `Mensagem ${envelope.messageId} (${envelope.type}) recusada e enviada para a DLQ: ${reason}`,
+        );
+        return this.forward(
+          this.topology.deadLetterQueue,
+          message,
+          attempt,
+          reason,
+        );
+      }
       if (attempt >= this.config.maxAttempts) {
         this.logger.error(
           `Mensagem ${envelope.messageId} (${envelope.type}) enviada para a DLQ após ${attempt} tentativas: ${reason}`,

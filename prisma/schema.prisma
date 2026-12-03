@@ -27,6 +27,19 @@ enum ServiceOrderItemType {
   @@map("service_order_item_type")
 }
 
+enum SagaStep {
+  AWAITING_DIAGNOSIS @map("awaiting_diagnosis")
+  IN_DIAGNOSIS       @map("in_diagnosis")
+  AWAITING_QUOTE     @map("awaiting_quote")
+  AWAITING_CUSTOMER  @map("awaiting_customer")
+  AWAITING_PAYMENT   @map("awaiting_payment")
+  IN_EXECUTION       @map("in_execution")
+  COMPLETED          @map("completed")
+  COMPENSATED        @map("compensated")
+
+  @@map("saga_step")
+}
+
 model ServiceOrder {
   id               String             @id @default(uuid()) @db.Uuid
   status           ServiceOrderStatus @default(RECEIVED)
@@ -47,6 +60,7 @@ model ServiceOrder {
 
   items         ServiceOrderItem[]
   statusHistory ServiceOrderStatusHistory[]
+  saga          ServiceOrderSaga?
 
   @@index([status, createdAt])
   @@index([customerId])
@@ -80,6 +94,20 @@ model ServiceOrderStatusHistory {
 
   @@index([serviceOrderId, createdAt])
   @@map("service_order_status_history")
+}
+
+model ServiceOrderSaga {
+  orderId       String    @id @map("order_id") @db.Uuid
+  step          SagaStep
+  deadlineAt    DateTime? @map("deadline_at") @db.Timestamptz(3)
+  stockReserved Boolean   @default(false) @map("stock_reserved")
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  serviceOrder ServiceOrder @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@index([deadlineAt])
+  @@map("service_order_sagas")
 }
 
 model OutboxMessage {

@@ -1,0 +1,28 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "service-order.cancelled.v1",
+  "title": "service-order.cancelled",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "orderId",
+    "reason",
+    "refundRequired"
+  ],
+  "properties": {
+    "orderId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500
+    },
+    "refundRequired": {
+      "type": "boolean"
+    }
+  },
+  "description": "OS cancelada; refundRequired indica que o Billing deve estornar o pagamento",
+  "x-direction": "outbound"
+}

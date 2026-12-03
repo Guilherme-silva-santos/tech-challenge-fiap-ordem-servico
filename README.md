@@ -4,9 +4,9 @@ Microsserviço de Ordem de Serviço (OS) do Tech Challenge FIAP, Fase 4. NestJS 
 
 ## Estado atual
 
-Em construção. Esta versão contém a base do serviço: health check, logs, traces, banco e a estrutura de mensageria com driver em memória. O banco PostgreSQL está modelado, com migrations e health check. A API de ordens de serviço está pronta, com regras de negócio, banco e consulta ao monolito. A mensageria com RabbitMQ (outbox, inbox, retry e DLQ) também está pronta; os eventos da saga entram na próxima etapa.
+Em construção. Esta versão contém a base do serviço: health check, logs, traces, banco e a estrutura de mensageria com driver em memória. O banco PostgreSQL está modelado, com migrations e health check. A API de ordens de serviço está pronta, com regras de negócio, banco e consulta ao monolito. A mensageria com RabbitMQ (outbox, inbox, retry e DLQ) e a saga coreografada também estão prontas. A saga vem desligada (`SAGA_ENABLED=false`) até o Billing e a Execução existirem.
 
-Decisões do projeto: PostgreSQL próprio, RabbitMQ e saga **coreografada**. A justificativa e os contratos de eventos serão documentados aqui junto com a implementação.
+Decisões do projeto: PostgreSQL próprio, RabbitMQ e saga **coreografada** (ver [Saga](#saga)).
 
 ## Mensageria
 
@@ -36,6 +36,93 @@ flowchart LR
 Envelope: `{ messageId, type, version, sagaId, correlationId, occurredAt, payload }`.
 
 O driver `memory` não é durável e serve para testes. Mudar `MESSAGING_RETRY_DELAY_MS` depois que a fila `.retry` existe exige apagar essa fila, porque o RabbitMQ não altera os argumentos de uma fila já criada.
+
+## Saga
+
+O fluxo da OS envolve três serviços: **OS** (este), **Billing** (orçamento e pagamento) e **Execução** (diagnóstico e reparo). O pagamento acontece antes da execução.
+
+### Por que coreografia
+
+Optamos por **coreografia**: cada serviço reage aos eventos dos outros, sem um orquestrador central.
+
+- **Poucos participantes e fluxo linear:** são três serviços e um caminho principal. Um orquestrador seria mais um serviço para construir, implantar e manter disponível.
+- **Autonomia dos times:** cada grupo evolui o próprio serviço combinando só os contratos dos eventos, que estão versionados em [`contracts/events`](contracts/events).
+- **Sem ponto único de falha:** se um serviço cai, os eventos ficam no RabbitMQ e são processados quando ele volta.
+- **Custo assumido:** o fluxo completo fica espalhado entre os serviços. Para compensar, ele está documentado aqui, os eventos carregam `sagaId` (o id da OS) e `correlationId`, e esses ids aparecem nos logs e traces.
+
+### Fluxo
+
+```mermaid
+sequenceDiagram
+  participant OS as OS
+  participant EX as Execução
+  participant BI as Billing
+  OS->>EX: service-order.opened
+  EX->>OS: diagnosis.started (em_diagnostico)
+  EX->>OS: diagnosis.completed (aguardando_aprovacao, itens travados)
+  OS->>BI: service-order.quote-requested
+  OS-->>BI: stock.reservation-requested
+  BI->>OS: quote.sent
+  BI->>OS: quote.approved
+  BI->>OS: payment.confirmed (em_execucao)
+  EX->>OS: execution.completed (finalizada)
+  Note over OS: entregue continua manual
+```
+
+| Passo da saga | Status da OS | Espera | Prazo |
+| --- | --- | --- | --- |
+| `AWAITING_DIAGNOSIS` | `recebida` | `diagnosis.started` ou `diagnosis.completed` | sem prazo (trabalho do mecânico) |
+| `IN_DIAGNOSIS` | `em_diagnostico` | `diagnosis.completed` | sem prazo |
+| `AWAITING_QUOTE` | `aguardando_aprovacao` | `quote.sent` | `SAGA_QUOTE_TIMEOUT_MS` (1 h) |
+| `AWAITING_CUSTOMER` | `aguardando_aprovacao` | `quote.approved` ou `quote.rejected` | `SAGA_APPROVAL_TIMEOUT_MS` (7 dias) |
+| `AWAITING_PAYMENT` | `aguardando_aprovacao` | `payment.confirmed` | `SAGA_PAYMENT_TIMEOUT_MS` (1 dia) |
+| `IN_EXECUTION` | `em_execucao` | `execution.completed` | sem prazo |
+| `COMPLETED` / `COMPENSATED` | final | nada | |
+
+A OS vai para `aguardando_aprovacao` ao receber `diagnosis.completed`, e não no `quote.sent`. Assim os itens ficam travados antes de o Billing calcular o orçamento, e o valor cobrado não muda depois.
+
+### Compensações (rollback)
+
+| Gatilho | O que a OS faz | Eventos publicados |
+| --- | --- | --- |
+| `diagnosis.failed` | cancela | `service-order.cancelled` |
+| `diagnosis.completed` sem itens | cancela | `service-order.cancelled` |
+| `quote.rejected` | marca `rejeitada` | `stock.release-requested` |
+| `quote.failed` ou `payment.failed` | cancela | `service-order.cancelled` + `stock.release-requested` |
+| prazo esgotado (orçamento, cliente ou pagamento) | cancela | `service-order.cancelled` + `stock.release-requested` |
+| `execution.failed` | cancela | `service-order.cancelled` com `refundRequired: true` + `stock.release-requested` |
+| cancelamento ou remoção via API | cancela | `service-order.cancelled` (com estorno se já estava em execução) + `stock.release-requested` |
+| `payment.confirmed` depois do cancelamento | mantém cancelada | `service-order.cancelled` com `refundRequired: true` |
+
+`stock.release-requested` só é publicado quando houve reserva, ou seja, quando a OS tinha peças ou insumos.
+
+### Garantias
+
+- Mudança de status, estado da saga e eventos de saída são gravados na mesma transação (outbox). Não existe OS alterada sem o evento correspondente, nem o contrário.
+- Mensagem repetida é ignorada (inbox por `messageId`). Evento fora de ordem ou para saga já encerrada é ignorado com log de aviso, sem ir para a DLQ.
+- Payload fora do contrato vai direto para a DLQ, sem novas tentativas.
+- Cancelamento via API e evento simultâneos não geram compensação dupla: a OS e a saga são travadas sempre na mesma ordem, o que também evita deadlock.
+- O job de prazos roda em todas as réplicas, e cada saga vencida é processada uma vez.
+
+### Contratos
+
+Cada evento tem um JSON Schema versionado em [`contracts/events`](contracts/events), gerado a partir do código com `npm run contracts:export`. Um teste falha se os arquivos ficarem desatualizados.
+
+- **Eventos publicados:** são validados antes de gravar no outbox e não aceitam campos extras.
+- **Eventos consumidos:** aceitam campos extras, para o produtor poder evoluir sem quebrar a OS. Uma mudança incompatível exige nova versão (`version` no envelope).
+- **Valores:** monetários em texto com duas casas (`"139.80"`); tipos de item `SERVICE`, `PART` e `SUPPLY`.
+
+### `SAGA_ENABLED`
+
+- `false` (padrão, enquanto Billing e Execução não existem): nenhum evento é publicado, a fila não recebe eventos e o status muda pela API, como antes.
+- `true`: só os eventos mudam o status. A API recusa com `409` a mudança manual de status e a aprovação, exceto `finalizada → entregue`. Itens, cancelamento e remoção continuam pela API.
+- OS abertas com a saga desligada não têm estado de saga, e eventos para elas são ignorados.
+
+### O que os outros serviços precisam saber
+
+- **Billing:** a API de clientes do monolito não devolve e-mail, então o Billing precisa buscar o contato do cliente pelo `customer.id` de `service-order.quote-requested`. A rota de aprovação por e-mail do front (`/aprovacao/...`) passa a ser dele.
+- **Estoque:** ninguém consome `stock.reservation-requested` e `stock.release-requested` ainda. Enquanto isso o estoque do monolito não é baixado pelas OS deste serviço.
+- **Todos:** a entrega é *at-least-once*, então quem consome precisa ignorar `messageId` repetido.
 
 ## Domínio
 
@@ -75,6 +162,7 @@ PostgreSQL exclusivo deste serviço, acessado com Prisma 7.
 | `service_order_status_history` | transições de status |
 | `outbox_messages` | mensagens a publicar |
 | `processed_messages` | mensagens já consumidas |
+| `service_order_sagas` | passo atual da saga, prazo e reserva de estoque |
 
 IDs de cliente, veículo, mecânico e catálogo são referências externas ao monolito, sem chave estrangeira: nenhum serviço acessa o banco de outro. `service_orders.version` controla a concorrência: cada gravação é uma transação única (OS, itens e histórico) que só vale para a versão lida. As tabelas de mensagens serão usadas a partir da integração com o RabbitMQ.
 
@@ -151,6 +239,11 @@ Com o circuito aberto, a chamada falha na hora, sem tocar no monolito. A indispo
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | - | destino OTLP dos traces |
 | `OTEL_TRACES_EXPORTER` | - | `console` imprime os spans no stdout |
 | `OTEL_SDK_DISABLED` | - | `true` desliga os traces |
+| `SAGA_ENABLED` | `false` | liga a saga coreografada |
+| `SAGA_QUOTE_TIMEOUT_MS` | `3600000` | prazo do Billing para enviar o orçamento |
+| `SAGA_APPROVAL_TIMEOUT_MS` | `604800000` | prazo do cliente para responder |
+| `SAGA_PAYMENT_TIMEOUT_MS` | `86400000` | prazo para o pagamento |
+| `SAGA_TIMEOUT_CHECK_INTERVAL_MS` | `30000` | intervalo de verificação dos prazos |
 | `MESSAGING_DRIVER` | `memory` | `rabbitmq` ou `memory` (só testes) |
 | `RABBITMQ_URL` | obrigatória com `rabbitmq` | conexão com o RabbitMQ |
 | `MESSAGING_EXCHANGE` | `workshop.events` | exchange dos eventos |

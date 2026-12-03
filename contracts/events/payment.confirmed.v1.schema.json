@@ -1,0 +1,26 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "payment.confirmed.v1",
+  "title": "payment.confirmed",
+  "type": "object",
+  "required": [
+    "orderId"
+  ],
+  "properties": {
+    "orderId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "paymentId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "amount": {
+      "type": "string",
+      "pattern": "^\\d{1,10}\\.\\d{2}$"
+    }
+  },
+  "description": "Pagamento confirmado; a execução pode começar",
+  "x-direction": "inbound"
+}

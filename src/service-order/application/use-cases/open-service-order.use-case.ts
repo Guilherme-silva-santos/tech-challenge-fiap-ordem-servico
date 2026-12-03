@@ -1,3 +1,5 @@
+import { SagaCoordinator } from '../saga/saga-coordinator';
+import { UnitOfWork } from '../ports/unit-of-work';
 import { randomUUID } from 'node:crypto';
 import { ServiceOrder } from '../../domain/service-order.entity';
 import {
@@ -20,6 +22,8 @@ export class OpenServiceOrderUseCase {
   constructor(
     private readonly orders: ServiceOrderRepository,
     private readonly registry: RegistryGateway,
+    private readonly saga: SagaCoordinator,
+    private readonly unitOfWork: UnitOfWork,
   ) {}
 
   async execute(input: OpenServiceOrderInput): Promise<ServiceOrder> {
@@ -49,7 +53,10 @@ export class OpenServiceOrderUseCase {
       vehicle,
       openedBy: userId ?? mechanicId,
     });
-    await this.orders.save(order);
+    await this.unitOfWork.run(async () => {
+      await this.orders.save(order);
+      await this.saga.opened(order);
+    });
     return order;
   }
 }

@@ -1,3 +1,5 @@
+import { UnitOfWork } from '../../src/service-order/application/ports/unit-of-work';
+import { DisabledSaga } from '../../src/service-order/application/saga/saga-coordinator';
 import {
   CatalogGateway,
   type CatalogItem,
@@ -23,6 +25,15 @@ import {
   type ServiceOrderCriteria,
   type StatusHistoryEntry,
 } from '../../src/service-order/domain/service-order.repository';
+
+export class ImmediateUnitOfWork extends UnitOfWork {
+  run<T>(work: () => Promise<T>): Promise<T> {
+    return work();
+  }
+}
+
+export const sagaDeps = () =>
+  [new DisabledSaga(), new ImmediateUnitOfWork()] as const;
 
 export const mechanic = { id: 7, name: 'Maria' };
 export const vehicle = {

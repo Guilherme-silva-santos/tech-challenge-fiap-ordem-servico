@@ -28,3 +28,13 @@ export function toTransitionContext({
     reason,
   };
 }
+
+export function cancellationReason({
+  actor,
+  reason,
+}: CancellationInput): string {
+  if (reason) return reason;
+  return actor.kind === 'USER'
+    ? `Cancelada pelo usuário ${actor.userId}`
+    : 'Cancelada pelo sistema';
+}
