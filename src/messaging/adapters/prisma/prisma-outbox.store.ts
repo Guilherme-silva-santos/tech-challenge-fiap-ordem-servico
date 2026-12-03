@@ -1,6 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { TransactionContext } from '../../../database/transaction-context';
+import {
+  captureTraceContext,
+  type TraceCarrier,
+} from '../../../observability/trace-context';
 import type { MessageEnvelope } from '../../message-envelope';
 import { type OutboxPublish, OutboxStore } from '../../outbox/outbox.store';
 
@@ -23,8 +27,15 @@ export class PrismaOutboxStore extends OutboxStore {
         correlationId: envelope.correlationId,
         payload: envelope.payload as Prisma.InputJsonValue,
         occurredAt: new Date(envelope.occurredAt),
+        traceContext: captureTraceContext(),
       },
     });
+  }
+
+  countPending(): Promise<number> {
+    return this.context
+      .client()
+      .outboxMessage.count({ where: { publishedAt: null } });
   }
 
   publishPending(limit: number, publish: OutboxPublish): Promise<number> {
@@ -51,6 +62,8 @@ export class PrismaOutboxStore extends OutboxStore {
             occurredAt: row.occurredAt.toISOString(),
             payload: row.payload,
           },
+          traceContext: (row.traceContext ?? undefined) as
+            TraceCarrier | undefined,
         });
         await tx.outboxMessage.update({
           where: { messageId: row.messageId },

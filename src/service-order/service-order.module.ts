@@ -1,5 +1,6 @@
 import { Logger, Module } from '@nestjs/common';
 import { MessageDispatcher } from '../messaging/message-dispatcher';
+import { ObservabilityModule } from '../observability/observability.module';
 import { CatalogGateway } from './application/ports/catalog.gateway';
 import { RegistryGateway } from './application/ports/registry.gateway';
 import { UnitOfWork } from './application/ports/unit-of-work';
@@ -11,6 +12,7 @@ import {
   SagaCoordinator,
 } from './application/saga/saga-coordinator';
 import { SagaEventPublisher } from './application/saga/saga-event.publisher';
+import { SagaMetrics } from './application/saga/saga-metrics';
 import { SagaStateRepository } from './application/saga/saga-state.repository';
 import { AdvanceServiceOrderStatusUseCase } from './application/use-cases/advance-service-order-status.use-case';
 import { ApproveQuoteUseCase } from './application/use-cases/approve-quote.use-case';
@@ -32,6 +34,7 @@ import { PrismaServiceOrderRepository } from './infrastructure/persistence/prism
 import { PrismaUnitOfWork } from './infrastructure/persistence/prisma-unit-of-work';
 import { ContractValidator } from './infrastructure/saga/contract-validator';
 import { OutboxSagaEventPublisher } from './infrastructure/saga/outbox-saga-event.publisher';
+import { OtelSagaMetrics } from './infrastructure/saga/otel-saga-metrics';
 import { PrismaSagaStateRepository } from './infrastructure/saga/prisma-saga-state.repository';
 import { createSagaMessageHandlers } from './infrastructure/saga/saga-message-handlers';
 import { SagaTimeoutScheduler } from './infrastructure/saga/saga-timeout.scheduler';
@@ -62,6 +65,7 @@ const SAGA_AWARE_USE_CASES = [
 const sagaLogger = new Logger('ServiceOrderSaga');
 
 @Module({
+  imports: [ObservabilityModule],
   controllers: [ServiceOrderController, PublicServiceOrderController],
   providers: [
     { provide: WorkshopConfig, useFactory: () => new WorkshopConfig() },
@@ -75,6 +79,7 @@ const sagaLogger = new Logger('ServiceOrderSaga');
     { provide: UnitOfWork, useClass: PrismaUnitOfWork },
     { provide: SagaStateRepository, useClass: PrismaSagaStateRepository },
     { provide: SagaEventPublisher, useClass: OutboxSagaEventPublisher },
+    { provide: SagaMetrics, useClass: OtelSagaMetrics },
     {
       provide: SagaCoordinator,
       useFactory: (
@@ -82,6 +87,7 @@ const sagaLogger = new Logger('ServiceOrderSaga');
         orders: ServiceOrderRepository,
         states: SagaStateRepository,
         events: SagaEventPublisher,
+        metrics: SagaMetrics,
       ) =>
         config.enabled
           ? new ChoreographedSaga(
@@ -90,6 +96,7 @@ const sagaLogger = new Logger('ServiceOrderSaga');
               events,
               config.timeouts,
               sagaLogger,
+              metrics,
             )
           : new DisabledSaga(),
       inject: [
@@ -97,6 +104,7 @@ const sagaLogger = new Logger('ServiceOrderSaga');
         ServiceOrderRepository,
         SagaStateRepository,
         SagaEventPublisher,
+        SagaMetrics,
       ],
     },
     {

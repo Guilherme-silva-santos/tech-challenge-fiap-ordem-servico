@@ -1,6 +1,11 @@
 import { Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
 import CircuitBreaker from 'opossum';
 import { errorMessage } from '../../../messaging/error-message';
+import {
+  AppMetrics,
+  type BreakerState,
+  type WorkshopOutcome,
+} from '../../../observability/app-metrics';
 import { DomainException } from '../../../shared/domain/domain.exception';
 import {
   UpstreamForbiddenException,
@@ -31,7 +36,18 @@ export class WorkshopApiClient implements OnModuleDestroy {
   constructor(
     private readonly config: WorkshopConfig,
     private readonly accessToken: AccessTokenContext,
-  ) {}
+    private readonly metrics: AppMetrics,
+  ) {
+    metrics.observeBreakers(
+      () =>
+        new Map(
+          [...this.breakers].map(([resource, breaker]) => [
+            resource,
+            stateOf(breaker),
+          ]),
+        ),
+    );
+  }
 
   async find<T>(
     resource: WorkshopResource,
@@ -44,8 +60,14 @@ export class WorkshopApiClient implements OnModuleDestroy {
 
     const breaker = this.breakerFor(resource);
     try {
-      return (await breaker.fire(String(id), token, parse)) as T | null;
+      const result = (await breaker.fire(String(id), token, parse)) as T | null;
+      this.metrics.workshopRequest(
+        resource,
+        result === null ? 'not_found' : 'success',
+      );
+      return result;
     } catch (error) {
+      this.metrics.workshopRequest(resource, outcomeOf(error));
       if (error instanceof DomainException) throw error;
       if (!isOpenCircuit(error)) {
         this.logger.warn(`Falha ao consultar ${resource}: ${describe(error)}`);
@@ -142,4 +164,17 @@ function describe(error: unknown): string {
 
 function isOpenCircuit(error: unknown): boolean {
   return (error as { code?: unknown } | null)?.code === 'EOPENBREAKER';
+}
+
+function outcomeOf(error: unknown): WorkshopOutcome {
+  if (isOpenCircuit(error)) return 'short_circuited';
+  return error instanceof DomainException ||
+    error instanceof RejectedRequestError
+    ? 'rejected'
+    : 'failure';
+}
+
+function stateOf(breaker: Breaker): BreakerState {
+  if (breaker.opened) return 'open';
+  return breaker.halfOpen ? 'half_open' : 'closed';
 }

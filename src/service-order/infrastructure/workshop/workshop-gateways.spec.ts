@@ -8,6 +8,7 @@ import {
   stallBody,
   type WorkshopBehavior,
 } from '../../../../test/support/fake-workshop-api';
+import { createTestMetrics } from '../../../../test/support/telemetry';
 import { AccessTokenContext } from './access-token.context';
 import { WorkshopApiClient } from './workshop-api.client';
 import { WorkshopCatalogGateway } from './workshop-catalog.gateway';
@@ -44,7 +45,11 @@ describe('gateways do monolito', () => {
   let catalog: WorkshopCatalogGateway;
   let logs: jest.SpyInstance[];
 
+  let telemetry: ReturnType<typeof createTestMetrics>;
+
   const build = (baseUrl: string) => {
+    telemetry = createTestMetrics();
+    const { metrics } = telemetry;
     clientApi = new WorkshopApiClient(
       new WorkshopConfig({
         WORKSHOP_API_BASE_URL: baseUrl,
@@ -52,6 +57,7 @@ describe('gateways do monolito', () => {
         WORKSHOP_API_BREAKER_RESET_MS: String(RESET_MS),
       }),
       context,
+      metrics,
     );
     registry = new WorkshopRegistryGateway(clientApi);
     catalog = new WorkshopCatalogGateway(clientApi);
@@ -335,6 +341,44 @@ describe('gateways do monolito', () => {
       await Promise.all([failTimes(1), failTimes(1), failTimes(1)]);
       await failTimes(2);
       expect(api.requests).toHaveLength(calls + 1);
+    });
+
+    it('expõe o estado de cada circuito e o resultado das chamadas', async () => {
+      api.on('/usuarios/7', respond(500, {}));
+      api.on('/pecas/1', respond(200, part));
+      api.on('/clientes/x', notFound);
+      api.on('/veiculos/v', respond(403, {}));
+      await failTimes(4);
+      await findPart();
+      await withToken(() => registry.findCustomer('x'));
+      await withToken(() => registry.vehicleExists('v')).catch(() => undefined);
+      const states = await telemetry.read('workshop.circuit_breaker.state');
+      expect(
+        Object.fromEntries(
+          states.map(({ attributes, value }) => [attributes.resource, value]),
+        ),
+      ).toEqual({ usuarios: 2, pecas: 0, clientes: 0, veiculos: 0 });
+      const requests = await telemetry.read('workshop.requests');
+      expect(
+        Object.fromEntries(
+          requests.map(({ attributes, value }) => [
+            `${String(attributes.resource)} ${String(attributes.outcome)}`,
+            value,
+          ]),
+        ),
+      ).toEqual({
+        'usuarios failure': 3,
+        'usuarios short_circuited': 1,
+        'pecas success': 1,
+        'clientes not_found': 1,
+        'veiculos rejected': 1,
+      });
+      await wait(RESET_MS + 100);
+      const halfOpen = await telemetry.read('workshop.circuit_breaker.state');
+      expect(
+        halfOpen.find(({ attributes }) => attributes.resource === 'usuarios')
+          ?.value,
+      ).toBe(1);
     });
 
     it('recusa chamadas depois de encerrado', async () => {

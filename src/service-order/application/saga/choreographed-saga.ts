@@ -2,6 +2,7 @@ import type { ServiceOrder } from '../../domain/service-order.entity';
 import type { ServiceOrderRepository } from '../../domain/service-order.repository';
 import type { ServiceOrderStatus } from '../../domain/service-order-status';
 import { SagaCoordinator } from './saga-coordinator';
+import type { SagaMetrics } from './saga-metrics';
 import type { SagaEventPublisher } from './saga-event.publisher';
 import {
   INBOUND_EVENTS,
@@ -11,13 +12,17 @@ import {
   type StockItem,
 } from './saga-events';
 import {
+  isBefore,
   isTerminal,
   type SagaState,
   type SagaStep,
   type SagaTimeouts,
 } from './saga-state';
 import type { SagaStateRepository } from './saga-state.repository';
-import { SagaControlledTransitionException } from './saga.exceptions';
+import {
+  SagaControlledTransitionException,
+  SagaEventTooEarlyError,
+} from './saga.exceptions';
 
 export type SagaLogger = { warn(message: string): void };
 
@@ -27,6 +32,7 @@ type Reaction = {
     order: ServiceOrder,
     state: SagaState,
     reason: string,
+    trigger: string,
   ) => Promise<void>;
 };
 
@@ -52,6 +58,7 @@ export class ChoreographedSaga extends SagaCoordinator {
     private readonly events: SagaEventPublisher,
     private readonly timeouts: SagaTimeouts,
     private readonly logger: SagaLogger,
+    private readonly metrics: SagaMetrics,
   ) {
     super();
     this.reactions = {
@@ -65,8 +72,13 @@ export class ChoreographedSaga extends SagaCoordinator {
       },
       [INBOUND_EVENTS.DIAGNOSIS_FAILED]: {
         from: BEFORE_QUOTE,
-        apply: (order, state, reason) =>
-          this.compensate(order, state, `Falha no diagnóstico: ${reason}`),
+        apply: (order, state, reason, trigger) =>
+          this.compensate(
+            order,
+            state,
+            `Falha no diagnóstico: ${reason}`,
+            trigger,
+          ),
       },
       [INBOUND_EVENTS.QUOTE_SENT]: {
         from: ['AWAITING_QUOTE'],
@@ -82,8 +94,13 @@ export class ChoreographedSaga extends SagaCoordinator {
       },
       [INBOUND_EVENTS.QUOTE_FAILED]: {
         from: QUOTING,
-        apply: (order, state, reason) =>
-          this.compensate(order, state, `Falha no orçamento: ${reason}`),
+        apply: (order, state, reason, trigger) =>
+          this.compensate(
+            order,
+            state,
+            `Falha no orçamento: ${reason}`,
+            trigger,
+          ),
       },
       [INBOUND_EVENTS.PAYMENT_CONFIRMED]: {
         from: ['AWAITING_CUSTOMER', 'AWAITING_PAYMENT'],
@@ -91,8 +108,13 @@ export class ChoreographedSaga extends SagaCoordinator {
       },
       [INBOUND_EVENTS.PAYMENT_FAILED]: {
         from: ['AWAITING_PAYMENT'],
-        apply: (order, state, reason) =>
-          this.compensate(order, state, `Falha no pagamento: ${reason}`),
+        apply: (order, state, reason, trigger) =>
+          this.compensate(
+            order,
+            state,
+            `Falha no pagamento: ${reason}`,
+            trigger,
+          ),
       },
       [INBOUND_EVENTS.EXECUTION_COMPLETED]: {
         from: ['IN_EXECUTION'],
@@ -100,8 +122,14 @@ export class ChoreographedSaga extends SagaCoordinator {
       },
       [INBOUND_EVENTS.EXECUTION_FAILED]: {
         from: ['IN_EXECUTION'],
-        apply: (order, state, reason) =>
-          this.compensate(order, state, `Falha na execução: ${reason}`, true),
+        apply: (order, state, reason, trigger) =>
+          this.compensate(
+            order,
+            state,
+            `Falha na execução: ${reason}`,
+            trigger,
+            true,
+          ),
       },
     };
   }
@@ -124,7 +152,13 @@ export class ChoreographedSaga extends SagaCoordinator {
   async cancelled(order: ServiceOrder, reason: string): Promise<void> {
     const state = await this.states.lock(order.id);
     if (!state || isTerminal(state.step)) return;
-    await this.close(order, state, reason, state.step === 'IN_EXECUTION');
+    await this.close(
+      order,
+      state,
+      reason,
+      'manual',
+      state.step === 'IN_EXECUTION',
+    );
   }
 
   assertManualStatusChange(
@@ -147,15 +181,21 @@ export class ChoreographedSaga extends SagaCoordinator {
       type === INBOUND_EVENTS.PAYMENT_CONFIRMED &&
       state.step === 'COMPENSATED'
     ) {
+      this.metrics.eventApplied(type);
       return this.refundLatePayment(orderId);
     }
     const reaction = this.reactions[type];
     if (!reaction.from.includes(state.step)) {
+      if (isBefore(state.step, reaction.from)) {
+        this.metrics.eventDeferred(type);
+        throw new SagaEventTooEarlyError(type, orderId, state.step);
+      }
       return this.ignore(type, orderId, `passo atual ${state.step}`);
     }
     const order = await this.orders.findById(orderId);
     if (!order) return this.ignore(type, orderId, 'OS removida');
-    await reaction.apply(order, state, reason ?? 'sem motivo informado');
+    await reaction.apply(order, state, reason ?? 'sem motivo informado', type);
+    this.metrics.eventApplied(type);
   }
 
   async expire(orderId: string, now: Date): Promise<void> {
@@ -173,6 +213,7 @@ export class ChoreographedSaga extends SagaCoordinator {
       order,
       state,
       `Tempo esgotado aguardando ${STEP_LABEL[state.step] ?? state.step}`,
+      'timeout',
     );
   }
 
@@ -196,6 +237,7 @@ export class ChoreographedSaga extends SagaCoordinator {
         order,
         state,
         'Diagnóstico concluído sem itens na OS',
+        INBOUND_EVENTS.DIAGNOSIS_COMPLETED,
       );
     }
     if (order.status === 'RECEIVED') {
@@ -240,6 +282,7 @@ export class ChoreographedSaga extends SagaCoordinator {
     await this.orders.save(order);
     await this.releaseStock(order, state);
     await this.moveTo(state, 'COMPENSATED');
+    this.metrics.compensated(INBOUND_EVENTS.QUOTE_REJECTED);
   }
 
   private async startExecution(
@@ -261,17 +304,19 @@ export class ChoreographedSaga extends SagaCoordinator {
     order: ServiceOrder,
     state: SagaState,
     reason: string,
+    trigger: string,
     refundRequired = false,
   ): Promise<void> {
     order.cancel({ reason });
     await this.orders.save(order);
-    await this.close(order, state, reason, refundRequired);
+    await this.close(order, state, reason, trigger, refundRequired);
   }
 
   private async close(
     order: ServiceOrder,
     state: SagaState,
     reason: string,
+    trigger: string,
     refundRequired: boolean,
   ): Promise<void> {
     await this.events.publish(OUTBOUND_EVENTS.CANCELLED, {
@@ -281,6 +326,7 @@ export class ChoreographedSaga extends SagaCoordinator {
     });
     await this.releaseStock(order, state);
     await this.moveTo(state, 'COMPENSATED');
+    this.metrics.compensated(trigger);
   }
 
   private async releaseStock(
@@ -324,6 +370,7 @@ export class ChoreographedSaga extends SagaCoordinator {
   }
 
   private ignore(type: string, orderId: string, why: string): void {
+    this.metrics.eventIgnored(type);
     this.logger.warn(`Evento ${type} ignorado para a OS ${orderId}: ${why}`);
   }
 }

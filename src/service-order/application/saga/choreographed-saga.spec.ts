@@ -16,6 +16,7 @@ import { ChoreographedSaga } from './choreographed-saga';
 import { ExpireSagaStepsUseCase } from './expire-saga-steps.use-case';
 import { HandleSagaEventUseCase } from './handle-saga-event.use-case';
 import { SagaEventPublisher } from './saga-event.publisher';
+import { SagaMetrics } from './saga-metrics';
 import {
   INBOUND_EVENTS,
   type InboundEventType,
@@ -23,7 +24,10 @@ import {
 } from './saga-events';
 import type { SagaState, SagaStep } from './saga-state';
 import { SagaStateRepository } from './saga-state.repository';
-import { SagaControlledTransitionException } from './saga.exceptions';
+import {
+  SagaControlledTransitionException,
+  SagaEventTooEarlyError,
+} from './saga.exceptions';
 
 const ORDER = 'order-1';
 const timeouts = { quoteMs: 1000, approvalMs: 2000, paymentMs: 3000 };
@@ -52,6 +56,26 @@ class FakeSagaStates extends SagaStateRepository {
   }
 }
 
+class RecordingSagaMetrics extends SagaMetrics {
+  readonly records: string[] = [];
+
+  eventApplied(type: string): void {
+    this.records.push(`applied ${type}`);
+  }
+
+  eventIgnored(type: string): void {
+    this.records.push(`ignored ${type}`);
+  }
+
+  eventDeferred(type: string): void {
+    this.records.push(`deferred ${type}`);
+  }
+
+  compensated(trigger: string): void {
+    this.records.push(`compensated ${trigger}`);
+  }
+}
+
 class FakeEvents extends SagaEventPublisher {
   readonly published: { type: string; payload: unknown }[] = [];
 
@@ -75,6 +99,7 @@ describe('ChoreographedSaga', () => {
   let warn: jest.Mock;
   let saga: ChoreographedSaga;
   let handle: HandleSagaEventUseCase;
+  let sagaMetrics: RecordingSagaMetrics;
 
   const seed = (
     status: ServiceOrderStatus,
@@ -111,7 +136,15 @@ describe('ChoreographedSaga', () => {
     states = new FakeSagaStates();
     events = new FakeEvents();
     warn = jest.fn();
-    saga = new ChoreographedSaga(orders, states, events, timeouts, { warn });
+    sagaMetrics = new RecordingSagaMetrics();
+    saga = new ChoreographedSaga(
+      orders,
+      states,
+      events,
+      timeouts,
+      { warn },
+      sagaMetrics,
+    );
     handle = new HandleSagaEventUseCase(saga, new ImmediateUnitOfWork());
     jest.useFakeTimers({ now: new Date('2026-01-01T00:00:00Z') });
   });
@@ -234,6 +267,14 @@ describe('ChoreographedSaga', () => {
       await send(INBOUND_EVENTS.EXECUTION_COMPLETED);
       expect([order().status, state().step]).toEqual(['FINISHED', 'COMPLETED']);
       expect(events.types()).toHaveLength(2);
+      expect(sagaMetrics.records).toEqual([
+        'applied diagnosis.started',
+        'applied diagnosis.completed',
+        'applied quote.sent',
+        'applied quote.approved',
+        'applied payment.confirmed',
+        'applied execution.completed',
+      ]);
     });
 
     it('diagnóstico concluído sem início explícito passa por em diagnóstico', async () => {
@@ -312,6 +353,10 @@ describe('ChoreographedSaga', () => {
             ? ['service-order.cancelled', 'stock.release-requested']
             : ['service-order.cancelled'],
         );
+        expect(sagaMetrics.records).toEqual([
+          `compensated ${type}`,
+          `applied ${type}`,
+        ]);
       },
     );
 
@@ -347,6 +392,7 @@ describe('ChoreographedSaga', () => {
       });
       expect(events.types()).toEqual(['stock.release-requested']);
       expect(state().step).toBe('COMPENSATED');
+      expect(sagaMetrics.records).toContain('compensated quote.rejected');
     });
 
     it('diagnóstico concluído sem itens cancela', async () => {
@@ -382,6 +428,7 @@ describe('ChoreographedSaga', () => {
       ]);
       expect(order().status).toBe('CANCELLED');
       expect(warn).toHaveBeenCalled();
+      expect(sagaMetrics.records).toEqual(['applied payment.confirmed']);
     });
   });
 
@@ -389,12 +436,29 @@ describe('ChoreographedSaga', () => {
     it.each([
       [INBOUND_EVENTS.QUOTE_APPROVED, 'AWAITING_DIAGNOSIS'],
       [INBOUND_EVENTS.EXECUTION_COMPLETED, 'AWAITING_PAYMENT'],
+      [INBOUND_EVENTS.EXECUTION_FAILED, 'AWAITING_PAYMENT'],
+      [INBOUND_EVENTS.PAYMENT_CONFIRMED, 'AWAITING_QUOTE'],
+      [INBOUND_EVENTS.QUOTE_SENT, 'IN_DIAGNOSIS'],
+    ] as const)('adia %s que chega no passo %s', async (type, step) => {
+      seed('RECEIVED', step);
+      const before = { ...state() };
+      await expect(send(type)).rejects.toThrow(
+        new SagaEventTooEarlyError(type, ORDER, step),
+      );
+      expect(state()).toEqual(before);
+      expect(events.published).toEqual([]);
+      expect(sagaMetrics.records).toEqual([`deferred ${type}`]);
+    });
+
+    it.each([
       [INBOUND_EVENTS.DIAGNOSIS_COMPLETED, 'AWAITING_QUOTE'],
+      [INBOUND_EVENTS.DIAGNOSIS_STARTED, 'IN_DIAGNOSIS'],
       [INBOUND_EVENTS.QUOTE_SENT, 'COMPLETED'],
       [INBOUND_EVENTS.EXECUTION_FAILED, 'COMPENSATED'],
+      [INBOUND_EVENTS.EXECUTION_COMPLETED, 'COMPENSATED'],
       [INBOUND_EVENTS.PAYMENT_FAILED, 'IN_EXECUTION'],
-      [INBOUND_EVENTS.EXECUTION_FAILED, 'AWAITING_PAYMENT'],
-    ] as const)('ignora %s no passo %s', async (type, step) => {
+      [INBOUND_EVENTS.QUOTE_APPROVED, 'AWAITING_PAYMENT'],
+    ] as const)('ignora %s atrasado no passo %s', async (type, step) => {
       seed('RECEIVED', step);
       const before = { ...state() };
       await send(type);
@@ -404,6 +468,7 @@ describe('ChoreographedSaga', () => {
       expect(warn).toHaveBeenCalledWith(
         `Evento ${type} ignorado para a OS ${ORDER}: passo atual ${step}`,
       );
+      expect(sagaMetrics.records).toEqual([`ignored ${type}`]);
     });
 
     it('ignora OS sem saga', async () => {
@@ -458,6 +523,7 @@ describe('ChoreographedSaga', () => {
         },
       });
       expect(events.types()).toContain('stock.release-requested');
+      expect(sagaMetrics.records).toEqual(['compensated timeout']);
     });
 
     it('não cancela antes do prazo nem saga encerrada', async () => {
@@ -540,6 +606,7 @@ describe('ChoreographedSaga', () => {
         expect.objectContaining({ type: 'stock.release-requested' }),
       ]);
       expect(state().step).toBe('COMPENSATED');
+      expect(sagaMetrics.records).toEqual(['compensated manual']);
     });
 
     it('remover OS em execução pede estorno', async () => {

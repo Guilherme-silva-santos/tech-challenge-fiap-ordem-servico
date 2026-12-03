@@ -34,8 +34,8 @@ describe('MessageDispatcher', () => {
 
   it('ignora mensagem já processada', async () => {
     const env = createEnvelope('a.b', {}, opts);
-    await dispatcher.dispatch(env);
-    await dispatcher.dispatch(env);
+    expect(await dispatcher.dispatch(env)).toBe('processed');
+    expect(await dispatcher.dispatch(env)).toBe('duplicate');
     expect(handler.handle).toHaveBeenCalledTimes(1);
   });
 
@@ -48,7 +48,7 @@ describe('MessageDispatcher', () => {
   it('descarta tipo sem handler sem lançar erro', async () => {
     await expect(
       dispatcher.dispatch(createEnvelope('desconhecido', {}, opts)),
-    ).resolves.toBeUndefined();
+    ).resolves.toBe('unhandled');
     expect(handler.handle).not.toHaveBeenCalled();
   });
 

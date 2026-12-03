@@ -5,6 +5,8 @@ import type { MessageEnvelope } from './message-envelope';
 import { TransactionRunner } from './transaction/transaction-runner';
 import { runInSagaContext } from '../saga-context/saga-context';
 
+export type DispatchOutcome = 'processed' | 'duplicate' | 'unhandled';
+
 @Injectable()
 export class MessageDispatcher {
   private readonly logger = new Logger(MessageDispatcher.name);
@@ -26,7 +28,7 @@ export class MessageDispatcher {
     return [...this.handlers.keys()];
   }
 
-  dispatch(envelope: MessageEnvelope): Promise<void> {
+  dispatch(envelope: MessageEnvelope): Promise<DispatchOutcome> {
     const { sagaId, correlationId, messageId, type } = envelope;
     return runInSagaContext({ sagaId, correlationId }, async () => {
       const handler = this.handlers.get(type);
@@ -34,14 +36,15 @@ export class MessageDispatcher {
         this.logger.warn(
           `Sem handler para "${type}"; mensagem ${messageId} descartada`,
         );
-        return;
+        return 'unhandled';
       }
-      await this.transactions.run(async () => {
+      return this.transactions.run(async () => {
         if (!(await this.processed.markProcessed(messageId, type))) {
           this.logger.log(`Mensagem ${messageId} já processada; ignorada`);
-          return;
+          return 'duplicate';
         }
         await handler.handle(envelope);
+        return 'processed';
       });
     });
   }

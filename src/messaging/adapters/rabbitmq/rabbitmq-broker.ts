@@ -13,6 +13,20 @@ import {
   type Options,
   type RecoveringChannelModel,
 } from 'amqplib';
+import {
+  context,
+  type Span,
+  SpanKind,
+  SpanStatusCode,
+  trace,
+} from '@opentelemetry/api';
+import { AppMetrics } from '../../../observability/app-metrics';
+import {
+  captureTraceContext,
+  contextFrom,
+  type TraceCarrier,
+} from '../../../observability/trace-context';
+import { runInSagaContext } from '../../../saga-context/saga-context';
 import { errorMessage } from '../../error-message';
 import { MessageDispatcher } from '../../message-dispatcher';
 import { type MessageEnvelope, parseEnvelope } from '../../message-envelope';
@@ -32,6 +46,8 @@ export class BrokerUnavailableError extends Error {
 
 type Topology = { queue: string; retryQueue: string; deadLetterQueue: string };
 
+const tracer = trace.getTracer('service-order-service');
+
 @Injectable()
 export class RabbitMqBroker
   extends MessagePublisher
@@ -49,6 +65,7 @@ export class RabbitMqBroker
   constructor(
     private readonly config: MessagingConfig,
     private readonly dispatcher: MessageDispatcher,
+    private readonly metrics: AppMetrics,
   ) {
     super();
     const queue = config.inboundQueue;
@@ -98,15 +115,45 @@ export class RabbitMqBroker
     this.consumer = undefined;
   }
 
-  async publish(destination: string, envelope: MessageEnvelope): Promise<void> {
-    await this.confirm((channel, done) =>
-      channel.publish(
-        destination,
-        envelope.type,
-        Buffer.from(JSON.stringify(envelope)),
-        this.properties(envelope),
-        done,
-      ),
+  publish(
+    destination: string,
+    envelope: MessageEnvelope,
+    traceContext?: TraceCarrier,
+  ): Promise<void> {
+    const parent = traceContext ? contextFrom(traceContext) : context.active();
+    return tracer.startActiveSpan(
+      `publish ${envelope.type}`,
+      {
+        kind: SpanKind.PRODUCER,
+        attributes: {
+          'messaging.system': 'rabbitmq',
+          'messaging.operation.type': 'send',
+          'messaging.destination.name': destination,
+          'messaging.rabbitmq.destination.routing_key': envelope.type,
+          'messaging.message.id': envelope.messageId,
+          'saga.id': envelope.sagaId,
+        },
+      },
+      parent,
+      async (span) => {
+        try {
+          await this.confirm((channel, done) =>
+            channel.publish(
+              destination,
+              envelope.type,
+              Buffer.from(JSON.stringify(envelope)),
+              this.properties(envelope),
+              done,
+            ),
+          );
+          this.metrics.messagePublished(envelope.type);
+        } catch (error) {
+          markFailed(span, error);
+          throw error;
+        } finally {
+          span.end();
+        }
+      },
     );
   }
 
@@ -172,35 +219,78 @@ export class RabbitMqBroker
     }
   }
 
-  private async process(message: ConsumeMessage): Promise<void> {
+  private process(message: ConsumeMessage): Promise<void> {
+    const declared: unknown = message.properties.type;
+    const type = typeof declared === 'string' ? declared : 'desconhecido';
+    return tracer.startActiveSpan(
+      `process ${type}`,
+      {
+        kind: SpanKind.CONSUMER,
+        attributes: {
+          'messaging.system': 'rabbitmq',
+          'messaging.operation.type': 'process',
+          'messaging.destination.name': this.topology.queue,
+          'messaging.rabbitmq.destination.routing_key': type,
+        },
+      },
+      contextFrom(message.properties.headers),
+      async (span) => {
+        try {
+          await this.handleDelivery(message, span);
+        } catch (error) {
+          markFailed(span, error);
+          throw error;
+        } finally {
+          span.end();
+        }
+      },
+    );
+  }
+
+  private async handleDelivery(
+    message: ConsumeMessage,
+    span: Span,
+  ): Promise<void> {
     let envelope: MessageEnvelope;
     try {
       envelope = parseEnvelope(message.content);
     } catch (error) {
       const reason = errorMessage(error);
+      markFailed(span, error);
       this.logger.error(`Mensagem inválida enviada para a DLQ: ${reason}`);
+      this.metrics.messageConsumed('invalido', 'dead_lettered');
       return this.forward(this.topology.deadLetterQueue, message, 0, reason);
     }
+    span.setAttributes({
+      'messaging.message.id': envelope.messageId,
+      'saga.id': envelope.sagaId,
+    });
+    const { sagaId, correlationId } = envelope;
+    return runInSagaContext({ sagaId, correlationId }, () =>
+      this.dispatchOrForward(envelope, message, span),
+    );
+  }
+
+  private async dispatchOrForward(
+    envelope: MessageEnvelope,
+    message: ConsumeMessage,
+    span: Span,
+  ): Promise<void> {
     try {
-      await this.dispatcher.dispatch(envelope);
+      const outcome = await this.dispatcher.dispatch(envelope);
+      this.metrics.messageConsumed(envelope.type, outcome);
     } catch (error) {
+      markFailed(span, error);
       const reason = errorMessage(error);
       const attempt = attemptOf(message) + 1;
-      if (error instanceof PermanentMessageError) {
+      const permanent = error instanceof PermanentMessageError;
+      if (permanent || attempt >= this.config.maxAttempts) {
         this.logger.error(
-          `Mensagem ${envelope.messageId} (${envelope.type}) recusada e enviada para a DLQ: ${reason}`,
+          permanent
+            ? `Mensagem ${envelope.messageId} (${envelope.type}) recusada e enviada para a DLQ: ${reason}`
+            : `Mensagem ${envelope.messageId} (${envelope.type}) enviada para a DLQ após ${attempt} tentativas: ${reason}`,
         );
-        return this.forward(
-          this.topology.deadLetterQueue,
-          message,
-          attempt,
-          reason,
-        );
-      }
-      if (attempt >= this.config.maxAttempts) {
-        this.logger.error(
-          `Mensagem ${envelope.messageId} (${envelope.type}) enviada para a DLQ após ${attempt} tentativas: ${reason}`,
-        );
+        this.metrics.messageConsumed(envelope.type, 'dead_lettered');
         return this.forward(
           this.topology.deadLetterQueue,
           message,
@@ -211,6 +301,7 @@ export class RabbitMqBroker
       this.logger.warn(
         `Mensagem ${envelope.messageId} (${envelope.type}) falhou na tentativa ${attempt}: ${reason}`,
       );
+      this.metrics.messageConsumed(envelope.type, 'retried');
       return this.forward(this.topology.retryQueue, message, attempt, reason);
     }
   }
@@ -225,6 +316,7 @@ export class RabbitMqBroker
       ...(message.properties.headers ?? {}),
       [ATTEMPT_HEADER]: attempt,
       [FAILURE_HEADER]: reason.slice(0, 500),
+      ...captureTraceContext(),
     };
     delete headers['x-death'];
     return this.confirm((channel, done) =>
@@ -272,7 +364,11 @@ export class RabbitMqBroker
       type: envelope.type,
       correlationId: envelope.correlationId,
       timestamp: Math.floor(Date.parse(envelope.occurredAt) / 1000),
-      headers: { sagaId: envelope.sagaId, version: envelope.version },
+      headers: {
+        sagaId: envelope.sagaId,
+        version: envelope.version,
+        ...captureTraceContext(),
+      },
     };
   }
 }
@@ -301,4 +397,9 @@ function withoutUndefined(
   return Object.fromEntries(
     Object.entries(properties).filter(([, value]) => value !== undefined),
   );
+}
+
+function markFailed(span: Span, error: unknown): void {
+  span.recordException(error instanceof Error ? error : String(error));
+  span.setStatus({ code: SpanStatusCode.ERROR, message: errorMessage(error) });
 }
