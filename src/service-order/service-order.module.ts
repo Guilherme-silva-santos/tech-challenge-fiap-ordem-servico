@@ -15,6 +15,8 @@ import { RemoveServiceOrderItemUseCase } from './application/use-cases/remove-se
 import { RemoveServiceOrderUseCase } from './application/use-cases/remove-service-order.use-case';
 import { SetServiceOrderItemUseCase } from './application/use-cases/set-service-order-item.use-case';
 import { ServiceOrderRepository } from './domain/service-order.repository';
+import { PublicServiceOrderController } from './infrastructure/http/public-service-order.controller';
+import { ServiceOrderController } from './infrastructure/http/service-order.controller';
 import { PrismaServiceOrderRepository } from './infrastructure/persistence/prisma-service-order.repository';
 import { AccessTokenContext } from './infrastructure/workshop/access-token.context';
 import { WorkshopApiClient } from './infrastructure/workshop/workshop-api.client';
@@ -37,6 +39,7 @@ const REPOSITORY_USE_CASES = [
 ];
 
 @Module({
+  controllers: [ServiceOrderController, PublicServiceOrderController],
   providers: [
     { provide: WorkshopConfig, useFactory: () => new WorkshopConfig() },
     AccessTokenContext,

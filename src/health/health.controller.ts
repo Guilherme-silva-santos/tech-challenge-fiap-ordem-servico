@@ -1,9 +1,11 @@
 import { Controller, Get } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { HealthCheck, HealthCheckService } from '@nestjs/terminus';
+import { Public } from '../auth/public.decorator';
 import { DatabaseHealthIndicator } from './database.health';
 import { MessagingHealthIndicator } from './messaging.health';
 
+@Public()
 @ApiTags('health')
 @Controller('health')
 export class HealthController {

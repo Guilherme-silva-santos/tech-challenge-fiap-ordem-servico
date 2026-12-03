@@ -12,6 +12,7 @@ data:
   APP_ENV: production
   LOG_LEVEL: info
   OTEL_SERVICE_NAME: service-order-service
+  CORS_ORIGIN: http://front.invalid
   WORKSHOP_API_BASE_URL: http://workshop-api.invalid
   WORKSHOP_API_TIMEOUT_MS: "3000"
   WORKSHOP_API_BREAKER_ERROR_PERCENTAGE: "50"

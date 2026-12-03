@@ -35,6 +35,8 @@ services:
     environment:
       SERVICE_ORDER_DATABASE_URL: postgresql://service_order:service_order_dev@db:5432/service_order
       WORKSHOP_API_BASE_URL: ${WORKSHOP_API_BASE_URL:-http://workshop-api.invalid}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173}
       MESSAGING_DRIVER: memory
       OTEL_SDK_DISABLED: "true"
     depends_on:

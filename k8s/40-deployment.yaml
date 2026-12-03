@@ -51,6 +51,11 @@ spec:
                 secretKeyRef:
                   name: service-order-service-secrets
                   key: SERVICE_ORDER_DATABASE_URL
+            - name: JWT_ACCESS_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: service-order-service-secrets
+                  key: JWT_ACCESS_SECRET
           startupProbe:
             httpGet:
               path: /health/live
