@@ -4,7 +4,7 @@ Microsserviço de Ordem de Serviço (OS) do Tech Challenge FIAP, Fase 4. NestJS 
 
 ## Estado atual
 
-Em construção. Esta versão contém a base do serviço: health check, logs, traces, banco e a estrutura de mensageria com driver em memória. O banco PostgreSQL está modelado, com migrations e health check. A API de ordens de serviço está pronta, com regras de negócio, banco e consulta ao monolito. A mensageria com RabbitMQ (outbox, inbox, retry e DLQ) e a saga coreografada também estão prontas. A saga vem desligada (`SAGA_ENABLED=false`) até o Billing e a Execução existirem.
+Em construção. Esta versão contém a base do serviço: health check, logs, traces, banco e a estrutura de mensageria com driver em memória. O banco PostgreSQL está modelado, com migrations e health check. A API de ordens de serviço está pronta, com regras de negócio, banco e consulta ao monolito. A mensageria com RabbitMQ (outbox, inbox, retry e DLQ) e a saga coreografada também estão prontas. A saga vem desligada (`SAGA_ENABLED=false`) até o Billing e a Execução existirem. Os manifestos Kubernetes estão prontos, sem deploy (ver [Kubernetes](#kubernetes)).
 
 Decisões do projeto: PostgreSQL próprio, RabbitMQ e saga **coreografada** (ver [Saga](#saga)).
 
@@ -327,4 +327,10 @@ O e2e usa Postgres e RabbitMQ reais (`npm run infra:up`) e cria um banco separad
 
 PR obrigatório na `main`. Checks obrigatórios, que não devem ser renomeados: `Lint`, `Build`, `Testes` e `Build da imagem Docker`.
 
-O CI não publica imagem nem faz deploy. Os manifestos em `k8s/` são a estrutura que a equipe de infra completa.
+O CI não publica imagem nem faz deploy.
+
+## Kubernetes
+
+Os manifestos ficam em [`k8s/`](k8s/README.md): API com probes, HPA e PodDisruptionBudget, Job de migration, e Postgres e RabbitMQ para cluster local. Nada é aplicado por este repositório; o [README de `k8s/`](k8s/README.md) lista o que a equipe de infra precisa completar (Secrets, endereços e imagens). `npm run k8s:validate` valida os manifestos sem cluster.
+
+O `Dockerfile` gera duas imagens: a da API (target padrão, sem o Prisma CLI) e a de migration (`--target migrate`).

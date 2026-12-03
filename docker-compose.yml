@@ -34,9 +34,10 @@ services:
       retries: 30
 
   migrate:
-    image: service-order-service:local
-    build: .
-    command: ["node_modules/.bin/prisma", "migrate", "deploy"]
+    image: service-order-service-migrate:local
+    build:
+      context: .
+      target: migrate
     environment:
       SERVICE_ORDER_DATABASE_URL: postgresql://service_order:service_order_dev@db:5432/service_order
     depends_on:

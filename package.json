@@ -26,7 +26,8 @@
     "test:cov": "jest --coverage",
     "test:e2e": "jest --config ./test/jest-e2e.json",
     "test:bdd": "TS_NODE_TRANSPILE_ONLY=true cucumber-js",
-    "contracts:export": "ts-node scripts/export-contracts.ts"
+    "contracts:export": "ts-node scripts/export-contracts.ts",
+    "k8s:validate": "docker run --rm -v \"$PWD/k8s:/k8s:ro\" ghcr.io/yannh/kubeconform:v0.7.0 -strict -summary -kubernetes-version 1.33.0 /k8s"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.1",
