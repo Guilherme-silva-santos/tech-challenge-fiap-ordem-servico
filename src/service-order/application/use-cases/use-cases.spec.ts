@@ -5,6 +5,7 @@ import {
   FakeCatalogGateway,
   FakeRegistryGateway,
   FakeServiceOrderRepository,
+  sagaDeps,
   vehicle,
 } from '../../../../test/support/service-order-fakes';
 import { Money } from '../../domain/money';
@@ -52,6 +53,7 @@ describe('OpenServiceOrderUseCase', () => {
     const useCase = new OpenServiceOrderUseCase(
       orders,
       new FakeRegistryGateway(),
+      ...sagaDeps(),
     );
     const { id } = await useCase.execute({ ...input, userId: 42 });
     const stored = orders.stored.get(id);
@@ -67,6 +69,7 @@ describe('OpenServiceOrderUseCase', () => {
     const { id } = await new OpenServiceOrderUseCase(
       orders,
       new FakeRegistryGateway(),
+      ...sagaDeps(),
     ).execute(input);
     expect(orders.history.get(id)?.[0].userId).toBe(7);
   });
@@ -102,7 +105,9 @@ describe('OpenServiceOrderUseCase', () => {
     const registry = new FakeRegistryGateway();
     arrange(registry);
     await expect(
-      new OpenServiceOrderUseCase(orders, registry).execute(input),
+      new OpenServiceOrderUseCase(orders, registry, ...sagaDeps()).execute(
+        input,
+      ),
     ).rejects.toBeInstanceOf(expected);
     expect(orders.stored.size).toBe(0);
   });
@@ -194,10 +199,12 @@ describe('SetServiceOrderItemUseCase', () => {
     const catalog = new FakeCatalogGateway();
     const item = catalog.item;
     jest.spyOn(catalog, 'findItem').mockImplementation(async () => {
-      await new AdvanceServiceOrderStatusUseCase(orders).execute({
-        orderId: 'order-1',
-        status: 'AWAITING_APPROVAL',
-      });
+      await new AdvanceServiceOrderStatusUseCase(orders, ...sagaDeps()).execute(
+        {
+          orderId: 'order-1',
+          status: 'AWAITING_APPROVAL',
+        },
+      );
       return item;
     });
     await expect(
@@ -220,7 +227,10 @@ describe.each([CancelServiceOrderUseCase, RemoveServiceOrderUseCase])(
     it('usuário comum não cancela OS em execução', async () => {
       const orders = setup(buildOrder('IN_EXECUTION'));
       await expect(
-        new UseCase(orders).execute({ orderId: 'order-1', actor: staff }),
+        new UseCase(orders, ...sagaDeps()).execute({
+          orderId: 'order-1',
+          actor: staff,
+        }),
       ).rejects.toBeInstanceOf(CancellationForbiddenException);
       expect(orders.stored.get('order-1')).toMatchObject({
         status: 'IN_EXECUTION',
@@ -236,7 +246,7 @@ describe.each([CancelServiceOrderUseCase, RemoveServiceOrderUseCase])(
       ['AWAITING_APPROVAL', staff, 5],
     ] as const)('cancela %s com %j', async (status, actor, userId) => {
       const orders = setup(buildOrder(status));
-      await new UseCase(orders).execute({
+      await new UseCase(orders, ...sagaDeps()).execute({
         orderId: 'order-1',
         actor,
         reason: 'motivo',
@@ -262,7 +272,7 @@ describe('mudanças de estado', () => {
 
   it('avança o status', async () => {
     const orders = setup(buildOrder());
-    await new AdvanceServiceOrderStatusUseCase(orders).execute({
+    await new AdvanceServiceOrderStatusUseCase(orders, ...sagaDeps()).execute({
       orderId: 'order-1',
       status: 'IN_DIAGNOSIS',
       userId: 5,
@@ -273,11 +283,20 @@ describe('mudanças de estado', () => {
   });
 
   it.each([
-    [ApproveQuoteUseCase, 'IN_EXECUTION'],
-    [RejectQuoteUseCase, 'REJECTED'],
-  ] as const)('%p grava o novo status', async (UseCase, status) => {
+    [
+      'aprovação',
+      (orders: FakeServiceOrderRepository) =>
+        new ApproveQuoteUseCase(orders, ...sagaDeps()),
+      'IN_EXECUTION',
+    ],
+    [
+      'rejeição',
+      (orders: FakeServiceOrderRepository) => new RejectQuoteUseCase(orders),
+      'REJECTED',
+    ],
+  ] as const)('%s grava o novo status', async (_, build, status) => {
     const orders = setup(buildOrder('AWAITING_APPROVAL'));
-    await new UseCase(orders).execute({
+    await build(orders).execute({
       orderId: 'order-1',
       userId: 5,
       reason: 'motivo',
@@ -290,7 +309,7 @@ describe('mudanças de estado', () => {
 
   it('remove a OS cancelando e deixando de encontrá-la', async () => {
     const orders = setup(buildOrder());
-    await new RemoveServiceOrderUseCase(orders).execute({
+    await new RemoveServiceOrderUseCase(orders, ...sagaDeps()).execute({
       orderId: 'order-1',
       actor: staff,
     });
@@ -323,7 +342,7 @@ describe('consultas', () => {
 
   it('devolve o histórico só de OS existente', async () => {
     const orders = setup(buildOrder());
-    await new AdvanceServiceOrderStatusUseCase(orders).execute({
+    await new AdvanceServiceOrderStatusUseCase(orders, ...sagaDeps()).execute({
       orderId: 'order-1',
       status: 'IN_DIAGNOSIS',
     });

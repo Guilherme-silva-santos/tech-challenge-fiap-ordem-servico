@@ -1,0 +1,35 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "service-order.opened.v1",
+  "title": "service-order.opened",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "orderId",
+    "mechanicId",
+    "customerId",
+    "vehicleId"
+  ],
+  "properties": {
+    "orderId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "mechanicId": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "customerId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "vehicleId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    }
+  },
+  "description": "OS aberta; a Execução pode agendar o diagnóstico",
+  "x-direction": "outbound"
+}

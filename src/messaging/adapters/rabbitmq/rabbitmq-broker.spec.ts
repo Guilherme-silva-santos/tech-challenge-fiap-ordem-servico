@@ -5,6 +5,7 @@ import { InMemoryProcessedMessageStore } from '../../idempotency/processed-messa
 import { MessageDispatcher } from '../../message-dispatcher';
 import { createEnvelope } from '../../message-envelope';
 import { MessagingConfig } from '../../messaging.config';
+import { PermanentMessageError } from '../../permanent-message.error';
 import { ImmediateTransactionRunner } from '../../transaction/transaction-runner';
 import {
   BrokerUnavailableError,
@@ -356,6 +357,19 @@ describe('RabbitMqBroker', () => {
         messageId: 'm',
       });
       expect(publisher.sent[0].options).not.toHaveProperty('contentType');
+    });
+
+    it('manda erro permanente direto para a DLQ', async () => {
+      await connectBroker();
+      handle.mockRejectedValue(new PermanentMessageError('contrato'));
+      await receive(delivery(envelope));
+      expect(forwarded()).toEqual([
+        {
+          target: 'svc.events.dlq',
+          headers: { 'x-attempt': 1, 'x-failure-reason': 'contrato' },
+        },
+      ]);
+      expect(handle).toHaveBeenCalledTimes(1);
     });
 
     it('manda mensagem inválida direto para a DLQ', async () => {
