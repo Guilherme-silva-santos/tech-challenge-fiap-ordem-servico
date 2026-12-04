@@ -2,11 +2,38 @@
 
 Microsserviço de Ordem de Serviço (OS) do Tech Challenge FIAP, Fase 4. NestJS 11 + TypeScript.
 
-## Estado atual
+## Visão geral
 
-Em construção. Esta versão contém a base do serviço: health check, logs, traces, banco e a estrutura de mensageria com driver em memória. O banco PostgreSQL está modelado, com migrations e health check. A API de ordens de serviço está pronta, com regras de negócio, banco e consulta ao monolito. A mensageria com RabbitMQ (outbox, inbox, retry e DLQ) e a saga coreografada também estão prontas. A saga vem desligada (`SAGA_ENABLED=false`) até o Billing e a Execução existirem. Os manifestos Kubernetes estão prontos, sem deploy (ver [Kubernetes](#kubernetes)).
+O serviço é dono do ciclo de vida da OS: abertura, itens, status, histórico e a participação na saga de orçamento, pagamento e execução. Cadastros, catálogo, estoque e login continuam no monolito, consultado por HTTP com circuit breaker.
 
-Decisões do projeto: PostgreSQL próprio, RabbitMQ e saga **coreografada** (ver [Saga](#saga)).
+- PostgreSQL próprio, RabbitMQ com outbox e inbox, e saga **coreografada** com compensações (ver [Saga](#saga)).
+- A saga vem desligada (`SAGA_ENABLED=false`) até o Billing e a Execução existirem; com ela desligada, o status muda pela API, como no monolito.
+- Traces, logs e métricas por OpenTelemetry; Docker, manifestos Kubernetes e CI prontos, com o deploy desativado.
+
+## Documentação
+
+| Documento | Conteúdo |
+| --- | --- |
+| [Arquitetura](docs/arquitetura.md) | contexto, containers, camadas, fluxo de abertura, implantação e decisões |
+| [Handoff para a infra](docs/infra-handoff.md) | checklist, dependências, configuração, primeira subida e operação |
+| [Kubernetes](k8s/README.md) | manifestos, ordem de subida e cluster local |
+| [Contratos de eventos](contracts/events) | JSON Schema de cada evento |
+| Swagger | `/docs` com a aplicação rodando |
+
+## Requisitos da fase
+
+| Requisito | Onde |
+| --- | --- |
+| Microsserviço com banco próprio | [Banco de dados](#banco-de-dados) |
+| Comunicação assíncrona | [Mensageria](#mensageria) (RabbitMQ) |
+| Saga com justificativa e compensações | [Saga](#saga) |
+| Cobertura de testes ≥ 80% | [Evidência de cobertura](#evidência-de-cobertura) |
+| Fluxo completo em BDD | [`test/bdd/features`](test/bdd/features) |
+| Docker e Kubernetes | [`Dockerfile`](Dockerfile), [`k8s/`](k8s/README.md) |
+| CI/CD com qualidade de código (Sonar) | [Branch e CI](#branch-e-ci) |
+| Resiliência na chamada ao monolito | [Consulta ao monolito](#consulta-ao-monolito) (opossum) |
+| Observabilidade | [Observabilidade](#observabilidade) |
+| Documentação da arquitetura | [docs/arquitetura.md](docs/arquitetura.md) |
 
 ## Mensageria
 
@@ -197,7 +224,7 @@ PostgreSQL exclusivo deste serviço, acessado com Prisma 7.
 | `processed_messages` | mensagens já consumidas |
 | `service_order_sagas` | passo atual da saga, prazo e reserva de estoque |
 
-IDs de cliente, veículo, mecânico e catálogo são referências externas ao monolito, sem chave estrangeira: nenhum serviço acessa o banco de outro. `service_orders.version` controla a concorrência: cada gravação é uma transação única (OS, itens e histórico) que só vale para a versão lida. As tabelas de mensagens serão usadas a partir da integração com o RabbitMQ.
+IDs de cliente, veículo, mecânico e catálogo são referências externas ao monolito, sem chave estrangeira: nenhum serviço acessa o banco de outro. `service_orders.version` controla a concorrência: cada gravação é uma transação única (OS, itens e histórico) que só vale para a versão lida.
 
 As restrições `CHECK` ficam na migration, porque o schema do Prisma não as representa.
 
@@ -269,11 +296,11 @@ Com o circuito aberto, a chamada falha na hora, sem tocar no monolito. A indispo
 | `LOG_LEVEL` | `info` | nível de log |
 | `APP_ENV` | `development` | ambiente informado nos logs |
 | `OTEL_SERVICE_NAME` | `service-order-service` | nome nos logs e traces |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | - | destino OTLP dos traces |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | - | destino OTLP dos traces e métricas |
 | `OTEL_TRACES_EXPORTER` | - | `console` imprime os spans no stdout |
 | `OTEL_METRICS_EXPORTER` | - | `console` imprime as métricas no stdout |
 | `OTEL_METRIC_EXPORT_INTERVAL` | `30000` | intervalo de envio das métricas |
-| `OTEL_SDK_DISABLED` | - | `true` desliga os traces |
+| `OTEL_SDK_DISABLED` | - | `true` desliga traces e métricas |
 | `SAGA_ENABLED` | `false` | liga a saga coreografada |
 | `SAGA_QUOTE_TIMEOUT_MS` | `3600000` | prazo do Billing para enviar o orçamento |
 | `SAGA_APPROVAL_TIMEOUT_MS` | `604800000` | prazo do cliente para responder |
@@ -314,14 +341,37 @@ npm run lint
 npm run build
 npm run test:cov
 npm run test:e2e
+npm run test:e2e:cov
 npm run test:bdd
 ```
 
 O BDD (Cucumber, em português) fica em [`test/bdd/features`](test/bdd/features). Ele roda o fluxo completo pela API real, com Postgres e RabbitMQ, simulando o Billing e a Execução por eventos: caminho feliz até a entrega, bloqueio de mudança manual, quatro compensações, prazo esgotado e pagamento depois do cancelamento. O relatório sai em `reports/bdd/relatorio.html` e, no CI, fica no artefato `bdd-report`.
 
-Cobertura mínima global: 80%.
+Cobertura mínima global: 80% (o `test:cov` falha abaixo disso). O domínio tem mínimo de 95%.
 
 O e2e usa Postgres e RabbitMQ reais (`npm run infra:up`) e cria um banco separado, `service_order_test`. `TEST_DATABASE_URL` troca o destino, e o nome do banco precisa terminar com `_test`, porque os testes apagam dados. `TEST_RABBITMQ_URL` troca o broker; os testes criam filas com nomes únicos e as apagam no fim.
+
+### Evidência de cobertura
+
+Execução de 04/12/2026, na branch `develop`:
+
+| Suíte | Resultado |
+| --- | --- |
+| Unitários (`npm run test:cov`) | 596 testes em 29 suítes |
+| E2E (`npm run test:e2e:cov`) | 75 testes em 8 suítes, com Postgres e RabbitMQ reais |
+| BDD (`npm run test:bdd`) | 8 cenários e 81 passos |
+
+| Cobertura | Linhas | Statements | Branches | Funções |
+| --- | --- | --- | --- | --- |
+| Unitários | **96,96%** | 96,42% | 86,10% | 91,66% |
+| E2E | 88,92% | 87,85% | 71,77% | 82,86% |
+| Unitários + E2E | 100% | 99,76% | 89,12% | 98,19% |
+
+Relatório dos testes unitários:
+
+![Cobertura dos testes unitários](docs/evidencias/cobertura-unitaria.png)
+
+A pasta `persistence` (repositórios Prisma) aparece com 38% no relatório unitário porque é testada no e2e, contra o Postgres real, onde chega a 100% das linhas. Por isso o Sonar recebe as duas coberturas (`coverage/lcov.info` e `coverage-e2e/lcov.info`). No CI, os relatórios ficam nos artefatos `coverage` e `coverage-e2e`.
 
 ## Branch e CI
 
@@ -335,8 +385,8 @@ Roda em todo PR e em push na `main` e na `develop`. Não publica imagem nem aces
 | --- | --- |
 | `Lint` | ESLint e Prettier |
 | `Build` | compilação TypeScript |
-| `Testes` | unitários com gate de cobertura (80%), e2e e BDD com Postgres e RabbitMQ reais; publica os artefatos `coverage` e `bdd-report` |
-| `SonarQube` | análise estática e cobertura, com espera pelo quality gate; fica pulado até a configuração abaixo existir |
+| `Testes` | unitários com gate de cobertura (80%), e2e com cobertura e BDD, com Postgres e RabbitMQ reais; publica os artefatos `coverage`, `coverage-e2e` e `bdd-report` |
+| `SonarQube` | análise estática e cobertura (unitários + e2e), com espera pelo quality gate; fica pulado até a configuração abaixo existir |
 | `Manifestos Kubernetes` | schema dos manifestos (`npm run k8s:validate`) e do `docker-compose.yml` |
 | `Build da imagem Docker` | build das duas imagens, a da API e a de migration, sem push |
 | `Kubernetes (kind)` | sobe um cluster descartável no próprio runner, aplica os manifestos na ordem do [README de `k8s/`](k8s/README.md) e faz um smoke test: health, Swagger, 401 sem token, listagem com JWT e fila criada no RabbitMQ |
