@@ -1,0 +1,154 @@
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: 'Tag das imagens (padrão: SHA do commit)'
+        required: false
+        default: ''
+
+concurrency:
+  group: deploy-service-order-service
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  NAMESPACE: tech-challenge
+
+jobs:
+  disabled:
+    name: Deploy desativado
+    if: vars.DEPLOY_ENABLED != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "::notice::Deploy desativado. A equipe de infra ativa com a variable DEPLOY_ENABLED=true depois de configurar os secrets e variables descritos no README."
+
+  deploy:
+    name: Imagens, migration e rollout
+    if: >-
+      vars.DEPLOY_ENABLED == 'true' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    env:
+      REGISTRY: ${{ vars.REGISTRY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.ref }}
+
+      - name: Define as imagens
+        id: images
+        env:
+          TAG: ${{ inputs.image_tag || github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          test -n "$REGISTRY" || { echo "::error::Variable REGISTRY não definida"; exit 1; }
+          echo "api=$REGISTRY/service-order-service:$TAG" >> "$GITHUB_OUTPUT"
+          echo "migrate=$REGISTRY/service-order-service-migrate:$TAG" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_PASSWORD }}
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.images.outputs.api }}
+          cache-from: type=gha
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: migrate
+          push: true
+          tags: ${{ steps.images.outputs.migrate }}
+          cache-from: type=gha
+
+      - name: Configura o acesso ao cluster
+        env:
+          KUBECONFIG_CONTENT: ${{ secrets.KUBECONFIG }}
+        run: |
+          test -n "$KUBECONFIG_CONTENT" || { echo "::error::Secret KUBECONFIG não definido"; exit 1; }
+          install -m 600 /dev/null "$RUNNER_TEMP/kubeconfig"
+          printf '%s' "$KUBECONFIG_CONTENT" > "$RUNNER_TEMP/kubeconfig"
+          echo "KUBECONFIG=$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
+
+      - name: Namespace, RBAC e Secret
+        env:
+          SERVICE_ORDER_DATABASE_URL: ${{ secrets.SERVICE_ORDER_DATABASE_URL }}
+          RABBITMQ_URL: ${{ secrets.SERVICE_ORDER_RABBITMQ_URL }}
+          JWT_ACCESS_SECRET: ${{ secrets.JWT_ACCESS_SECRET }}
+          OTEL_EXPORTER_OTLP_HEADERS: ${{ secrets.OTEL_EXPORTER_OTLP_HEADERS }}
+        run: |
+          for name in SERVICE_ORDER_DATABASE_URL RABBITMQ_URL JWT_ACCESS_SECRET; do
+            test -n "${!name}" || { echo "::error::Secret de $name não definido"; exit 1; }
+          done
+          kubectl apply -f k8s/00-namespace.yaml -f k8s/05-rbac.yaml
+          optional=()
+          if [ -n "$OTEL_EXPORTER_OTLP_HEADERS" ]; then
+            optional+=(--from-literal=OTEL_EXPORTER_OTLP_HEADERS="$OTEL_EXPORTER_OTLP_HEADERS")
+          fi
+          kubectl -n "$NAMESPACE" create secret generic service-order-service-secrets \
+            --from-literal=SERVICE_ORDER_DATABASE_URL="$SERVICE_ORDER_DATABASE_URL" \
+            --from-literal=RABBITMQ_URL="$RABBITMQ_URL" \
+            --from-literal=JWT_ACCESS_SECRET="$JWT_ACCESS_SECRET" \
+            "${optional[@]}" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: ConfigMap com os endereços do ambiente
+        env:
+          WORKSHOP_API_BASE_URL: ${{ vars.WORKSHOP_API_BASE_URL }}
+          CORS_ORIGIN: ${{ vars.CORS_ORIGIN }}
+          OTEL_EXPORTER_OTLP_ENDPOINT: ${{ vars.OTEL_EXPORTER_OTLP_ENDPOINT }}
+          SAGA_ENABLED: ${{ vars.SAGA_ENABLED }}
+        run: |
+          for name in WORKSHOP_API_BASE_URL CORS_ORIGIN OTEL_EXPORTER_OTLP_ENDPOINT SAGA_ENABLED; do
+            if [ -n "${!name}" ]; then
+              yq -i ".data.$name = strenv($name)" k8s/10-configmap.yaml
+            fi
+          done
+          kubectl apply -f k8s/10-configmap.yaml
+
+      - name: Migration
+        env:
+          IMAGE: ${{ steps.images.outputs.migrate }}
+        run: |
+          yq -i '.spec.template.spec.containers[0].image = strenv(IMAGE)' k8s/jobs/30-migrate-job.yaml
+          kubectl -n "$NAMESPACE" delete job service-order-migrate --ignore-not-found --wait=true
+          kubectl apply -f k8s/jobs/30-migrate-job.yaml
+          kubectl -n "$NAMESPACE" wait --for=condition=complete --timeout=600s job/service-order-migrate
+
+      - name: Manifestos da API
+        env:
+          IMAGE: ${{ steps.images.outputs.api }}
+        run: |
+          yq -i '.spec.template.spec.containers[0].image = strenv(IMAGE)' k8s/40-deployment.yaml
+          kubectl apply -f k8s/
+
+      - name: Rollout
+        run: kubectl -n "$NAMESPACE" rollout status deployment/service-order-service --timeout=5m
+
+      - name: Diagnóstico
+        if: failure()
+        run: |
+          kubectl -n "$NAMESPACE" get pods -l app.kubernetes.io/part-of=tech-challenge-fiap -o wide || true
+          kubectl -n "$NAMESPACE" logs job/service-order-migrate --all-containers --tail=100 || true
+          kubectl -n "$NAMESPACE" logs deployment/service-order-service --all-containers --tail=200 || true
+
+      - name: Remove o kubeconfig
+        if: always()
+        run: rm -f "$RUNNER_TEMP/kubeconfig"

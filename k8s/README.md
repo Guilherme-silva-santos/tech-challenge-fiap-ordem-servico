@@ -1,6 +1,6 @@
 # Manifestos Kubernetes do service-order-service
 
-Estrutura para rodar o serviço de OS em Kubernetes, no mesmo namespace do monolito (`tech-challenge`). Nada aqui foi aplicado em cluster: o provisionamento, os Secrets reais e o deploy ficam com a equipe de infra.
+Estrutura para rodar o serviço de OS em Kubernetes, no mesmo namespace do monolito (`tech-challenge`). O provisionamento, os Secrets reais e a ativação do deploy ficam com a equipe de infra. O CI aplica estes manifestos num cluster kind descartável a cada PR (job `Kubernetes (kind)`), e o workflow `deploy.yml` já faz a sequência de release, mas vem desativado (ver o README principal).
 
 Todos os nomes começam com `service-order-` para não colidir com os recursos do monolito (`api`, `migrate`, `postgres`, `api-secrets`).
 
