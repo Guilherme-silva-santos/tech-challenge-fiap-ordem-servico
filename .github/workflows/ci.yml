@@ -3,7 +3,8 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, develop]
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -12,10 +13,15 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  API_IMAGE: service-order-service:latest
+  MIGRATE_IMAGE: service-order-service-migrate:latest
+
 jobs:
   lint:
     name: Lint
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -25,10 +31,12 @@ jobs:
       - run: npm ci
       - run: npx prisma generate
       - run: npx eslint "{src,apps,libs,test}/**/*.ts"
+      - run: npx prettier --check "src/**/*.ts" "test/**/*.ts"
 
   build:
     name: Build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -42,6 +50,7 @@ jobs:
   tests:
     name: Testes
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:16-alpine
@@ -87,17 +96,155 @@ jobs:
         with:
           name: coverage
           path: coverage/
+          retention-days: 7
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: bdd-report
           path: reports/bdd/
+          retention-days: 7
           if-no-files-found: ignore
+
+  sonar:
+    name: SonarQube
+    needs: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL || 'https://sonarcloud.io' }}
+      SONAR_ORGANIZATION: ${{ vars.SONAR_ORGANIZATION }}
+    steps:
+      - name: Sonar não configurado
+        if: env.SONAR_TOKEN == ''
+        run: echo "::notice::Análise do Sonar pulada. Configure o secret SONAR_TOKEN (e as variables SONAR_HOST_URL e SONAR_ORGANIZATION) para ativar."
+      - uses: actions/checkout@v4
+        if: env.SONAR_TOKEN != ''
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        if: env.SONAR_TOKEN != ''
+        with:
+          name: coverage
+          path: coverage/
+      - uses: SonarSource/sonarqube-scan-action@v5
+        if: env.SONAR_TOKEN != ''
+        with:
+          args: >
+            ${{ env.SONAR_ORGANIZATION != '' && format('-Dsonar.organization={0}', env.SONAR_ORGANIZATION) || '' }}
+
+  manifests:
+    name: Manifestos Kubernetes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm run k8s:validate
+      - run: docker compose config -q
 
   docker:
     name: Build da imagem Docker
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t service-order-service:ci .
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: ${{ env.API_IMAGE }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: migrate
+          push: false
+          tags: ${{ env.MIGRATE_IMAGE }}
+          cache-from: type=gha
+
+  kind:
+    name: Kubernetes (kind)
+    needs: [manifests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      NAMESPACE: tech-challenge
+      CLUSTER: tech-challenge
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: ${{ env.API_IMAGE }}
+          cache-from: type=gha
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: migrate
+          push: false
+          load: true
+          tags: ${{ env.MIGRATE_IMAGE }}
+          cache-from: type=gha
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: ${{ env.CLUSTER }}
+      - run: kind load docker-image "$API_IMAGE" "$MIGRATE_IMAGE" --name "$CLUSTER"
+      - name: Namespace, RBAC, ConfigMap e Secrets de exemplo
+        run: |
+          kubectl apply -f k8s/00-namespace.yaml -f k8s/05-rbac.yaml -f k8s/10-configmap.yaml
+          kubectl apply -f k8s/local/11-secret.example.yaml
+      - name: Postgres e RabbitMQ
+        run: |
+          kubectl apply -f k8s/local/20-postgres.yaml -f k8s/local/21-rabbitmq.yaml
+          kubectl -n "$NAMESPACE" rollout status statefulset/service-order-postgres --timeout=300s
+          kubectl -n "$NAMESPACE" rollout status statefulset/rabbitmq --timeout=300s
+      - name: Job de migration
+        run: |
+          kubectl apply -f k8s/jobs/30-migrate-job.yaml
+          kubectl -n "$NAMESPACE" wait --for=condition=complete --timeout=300s job/service-order-migrate
+      - name: API, Service, HPA e PDB
+        run: |
+          kubectl apply -f k8s/
+          kubectl -n "$NAMESPACE" rollout status deployment/service-order-service --timeout=300s
+      - name: Smoke test
+        run: |
+          set -euo pipefail
+          SECRET=$(kubectl -n "$NAMESPACE" get secret service-order-service-secrets -o jsonpath='{.data.JWT_ACCESS_SECRET}' | base64 -d)
+          TOKEN=$(JWT_SECRET="$SECRET" node -e '
+            const { createHmac } = require("node:crypto");
+            const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+            const now = Math.floor(Date.now() / 1000);
+            const body = `${encode({ alg: "HS256", typ: "JWT" })}.${encode({ sub: 1, roles: "admin", iat: now, exp: now + 600 })}`;
+            const signature = createHmac("sha256", process.env.JWT_SECRET).update(body).digest("base64url");
+            console.log(`${body}.${signature}`);
+          ')
+          kubectl -n "$NAMESPACE" port-forward svc/service-order-service 3000:3000 &
+          trap 'kill %1 2>/dev/null || true' EXIT
+          for _ in $(seq 1 30); do
+            curl -fsS http://localhost:3000/health/live >/dev/null 2>&1 && break
+            sleep 2
+          done
+          curl -fsS http://localhost:3000/health/live | jq -e '.status == "ok"'
+          curl -fsS http://localhost:3000/health/ready | jq -e '.details.database.status == "up" and .details.messaging.connected == true'
+          curl -fsS -o /dev/null http://localhost:3000/docs
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:3000/ordens-servico)" = "401"
+          curl -fsS -H "Authorization: Bearer $TOKEN" http://localhost:3000/ordens-servico | jq -e 'type == "array"'
+          kubectl -n "$NAMESPACE" exec statefulset/rabbitmq -- rabbitmqctl -q list_queues name | grep -qx 'service-order-service.events'
+          echo "API, banco, migrations, RabbitMQ e JWT funcionando no Kubernetes"
+      - name: Estado do cluster
+        if: always()
+        run: kubectl -n "$NAMESPACE" get pods,svc,statefulset,deployment,job,hpa,pdb,networkpolicy -o wide
+      - name: Diagnóstico
+        if: failure()
+        run: |
+          kubectl -n "$NAMESPACE" describe pods || true
+          kubectl -n "$NAMESPACE" logs job/service-order-migrate --all-containers --tail=100 || true
+          kubectl -n "$NAMESPACE" logs deployment/service-order-service --all-containers --tail=200 || true
+          kubectl -n "$NAMESPACE" logs statefulset/rabbitmq --tail=50 || true
+          kubectl -n "$NAMESPACE" logs statefulset/service-order-postgres --tail=50 || true

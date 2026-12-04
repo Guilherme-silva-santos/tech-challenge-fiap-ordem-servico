@@ -327,10 +327,58 @@ O e2e usa Postgres e RabbitMQ reais (`npm run infra:up`) e cria um banco separad
 
 PR obrigatório na `main`. Checks obrigatórios, que não devem ser renomeados: `Lint`, `Build`, `Testes` e `Build da imagem Docker`.
 
-O CI não publica imagem nem faz deploy.
+### CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml))
+
+Roda em todo PR e em push na `main` e na `develop`. Não publica imagem nem acessa nenhum ambiente.
+
+| Job | O que faz |
+| --- | --- |
+| `Lint` | ESLint e Prettier |
+| `Build` | compilação TypeScript |
+| `Testes` | unitários com gate de cobertura (80%), e2e e BDD com Postgres e RabbitMQ reais; publica os artefatos `coverage` e `bdd-report` |
+| `SonarQube` | análise estática e cobertura, com espera pelo quality gate; fica pulado até a configuração abaixo existir |
+| `Manifestos Kubernetes` | schema dos manifestos (`npm run k8s:validate`) e do `docker-compose.yml` |
+| `Build da imagem Docker` | build das duas imagens, a da API e a de migration, sem push |
+| `Kubernetes (kind)` | sobe um cluster descartável no próprio runner, aplica os manifestos na ordem do [README de `k8s/`](k8s/README.md) e faz um smoke test: health, Swagger, 401 sem token, listagem com JWT e fila criada no RabbitMQ |
+
+Para ativar o Sonar:
+
+| Tipo | Nome | Valor |
+| --- | --- | --- |
+| Secret | `SONAR_TOKEN` | token do projeto |
+| Variable | `SONAR_HOST_URL` | opcional; padrão `https://sonarcloud.io` |
+| Variable | `SONAR_ORGANIZATION` | organização no SonarCloud |
+
+A chave do projeto e as exclusões ficam em [`sonar-project.properties`](sonar-project.properties).
+
+### Deploy ([`.github/workflows/deploy.yml`](.github/workflows/deploy.yml))
+
+Estrutura pronta e **desativada**. Enquanto a variable `DEPLOY_ENABLED` não for `true`, o workflow só registra um aviso. Quando ativado, roda depois de um CI verde em push na `main` (ou manualmente) e:
+
+1. publica as duas imagens com a tag do commit;
+2. cria o Secret do serviço a partir dos secrets do GitHub;
+3. preenche no ConfigMap os endereços do ambiente;
+4. recria o Job de migration com a imagem nova e espera terminar;
+5. aplica os manifestos da API e acompanha o rollout.
+
+Não depende de nenhum provedor de nuvem: precisa só de um registry e de um kubeconfig.
+
+| Tipo | Nome | Uso |
+| --- | --- | --- |
+| Variable | `DEPLOY_ENABLED` | `true` liga o deploy |
+| Variable | `REGISTRY` | prefixo das imagens, ex.: `ghcr.io/<org>` |
+| Secret | `REGISTRY_USERNAME` e `REGISTRY_PASSWORD` | login no registry |
+| Secret | `KUBECONFIG` | acesso ao cluster |
+| Secret | `SERVICE_ORDER_DATABASE_URL` | banco do serviço |
+| Secret | `SERVICE_ORDER_RABBITMQ_URL` | broker |
+| Secret | `JWT_ACCESS_SECRET` | o mesmo do monolito |
+| Secret | `OTEL_EXPORTER_OTLP_HEADERS` | opcional |
+| Variable | `WORKSHOP_API_BASE_URL`, `CORS_ORIGIN`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `SAGA_ENABLED` | opcionais; quando vazias, vale o ConfigMap |
+
+O job usa o environment `production`, onde a equipe pode exigir aprovação manual antes de cada deploy.
 
 ## Kubernetes
 
-Os manifestos ficam em [`k8s/`](k8s/README.md): API com probes, HPA e PodDisruptionBudget, Job de migration, e Postgres e RabbitMQ para cluster local. Nada é aplicado por este repositório; o [README de `k8s/`](k8s/README.md) lista o que a equipe de infra precisa completar (Secrets, endereços e imagens). `npm run k8s:validate` valida os manifestos sem cluster.
+Os manifestos ficam em [`k8s/`](k8s/README.md): API com probes, HPA e PodDisruptionBudget, Job de migration, e Postgres e RabbitMQ para cluster local. Nenhum ambiente real recebe esses manifestos enquanto o deploy estiver desativado; o CI só os aplica num cluster kind descartável. O [README de `k8s/`](k8s/README.md) lista o que a equipe de infra precisa completar (Secrets, endereços e imagens). `npm run k8s:validate` valida os manifestos sem cluster.
 
 O `Dockerfile` gera duas imagens: a da API (target padrão, sem o Prisma CLI) e a de migration (`--target migrate`).
